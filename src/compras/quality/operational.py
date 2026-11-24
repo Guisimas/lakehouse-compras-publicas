@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 from compras.common.delta import tabela_existe
@@ -13,6 +13,21 @@ from compras.ingestion.endpoints import eh_varredura, refresh_dias
 from compras.quality.results import Resultado
 
 VARREDURAS_MEDIA = 4  # DQ-17 de entidades com varredura: média das 4 anteriores
+
+
+def bronze_vigente(spark: SparkSession, tabela: str) -> DataFrame:
+    """Bronze só com a versão mais recente de cada arquivo do landing.
+
+    A Bronze anexa de novo os registros de uma página baixada outra vez (reprocessamento das
+    janelas antigas); para contar volume vale só a última carga de cada arquivo.
+    """
+    w = Window.partitionBy("arquivo_origem")
+    return (
+        spark.table(tabela)
+        .withColumn("_ultima", F.max("data_ingestao").over(w))
+        .where(F.col("data_ingestao") == F.col("_ultima"))
+        .drop("_ultima")
+    )
 
 
 def checar_atualidade(spark: SparkSession, settings: Settings) -> list[Resultado]:
@@ -69,7 +84,7 @@ def checar_volume(spark: SparkSession, settings: Settings, janelas: list[date]) 
         inicio = min(janelas) - timedelta(days=settings.volume_dias_media)
         contagens = {
             r.data_referencia: r["count"]
-            for r in spark.table(tabela)
+            for r in bronze_vigente(spark, tabela)
             .where((F.col("tipo_janela") == "dia") & (F.col("data_referencia") >= F.lit(inicio)))
             .groupBy("data_referencia")
             .count()
@@ -123,7 +138,7 @@ def _volume_varredura(
     """
     contagens = {
         r.data_referencia: r["count"]
-        for r in spark.table(settings.bronze(ent))
+        for r in bronze_vigente(spark, settings.bronze(ent))
         .where(F.col("tipo_janela") == "varredura")
         .groupBy("data_referencia")
         .count()

@@ -13,8 +13,9 @@ dependencies = [
 
 [project.optional-dependencies]
 spark = [
-    "pyspark>=3.5,<3.6",
-    "delta-spark>=3.3,<3.4",  # 3.2 quebra saveAsTable(overwrite) com pyspark 3.5.4+
+    # 4.0: VARIANT (parse_json, try_variant_get) e pyspark.pipelines, como no serverless
+    "pyspark>=4.0,<4.1",
+    "delta-spark>=4.0,<4.1",
 ]
 
 [project.scripts]

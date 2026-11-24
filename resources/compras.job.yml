@@ -1,7 +1,13 @@
 # Jobs serverless (Free Edition): semanal (agendado) e backfill (sob demanda).
-# Uma task por etapa, em sequência; cada etapa processa todas as entidades, o que respeita
-# o limite de 5 tasks concorrentes do Free Edition. Retry 2x por task; o run_id do job é
-# compartilhado pelas tasks (e pelos retries), ligando Bronze → Silver → Gold do mesmo run.
+# Uma task por etapa, em sequência, o que respeita o limite de tasks concorrentes do Free
+# Edition. Retry 2x por task. O run_id do job é gravado pela ingestão em cada página e o
+# pipeline o leva da Bronze até a Gold.
+#   1. planejar              janelas do run (task value "janelas")
+#   2. ingestao              API → landing (JSON no Volume)
+#   3. medalhao              pipeline compras_medalhao: Bronze, Silver e Gold
+#   4. qualidade             quarentena, dq_resultados, DQ-16/17 e watermark
+#   5. testes_de_qualidade   invariantes da Silver e da Gold (raise_error se falhar)
+#   6. otimizar              OPTIMIZE/VACUUM das tabelas fora do pipeline e retenção da varredura
 
 resources:
   jobs:
@@ -10,7 +16,7 @@ resources:
       description: >-
         Carga semanal incremental (os dias desde o último run, até ontem, e os mesmos dias
         14, 30, 60 e 90 dias antes; contratos por varredura de 365 dias)
-        → Bronze → Silver → Gold → qualidade → OPTIMIZE.
+        → pipeline Bronze → Silver → Gold → qualidade → testes → OPTIMIZE.
       max_concurrent_runs: 1
       schedule:
         quartz_cron_expression: "0 0 6 ? * MON"
@@ -30,6 +36,7 @@ resources:
           default: incremental
         - name: ingestao_no_job
           default: ${var.ingestao_no_job}
+        # Sem efeito desde o pipeline declarativo; mantido para não quebrar chamadas antigas.
         - name: completo
           default: "false"
         - name: falhar_em_aviso
@@ -96,69 +103,20 @@ resources:
               - "{{job.parameters.ingestao_no_job}}"
               - "--entidades"
               - "{{job.parameters.entidades}}"
-        - task_key: bronze
-          environment_key: default
+        # Bronze → Silver → Gold no pipeline declarativo (resources/compras_medalhao.pipeline.yml).
+        - task_key: medalhao
           depends_on:
             - task_key: ingestao
           max_retries: 2
           min_retry_interval_millis: 120000
           retry_on_timeout: true
-          timeout_seconds: 5400
-          python_wheel_task:
-            package_name: compras
-            entry_point: compras-task
-            parameters:
-              - bronze
-              - "--catalog"
-              - "${var.catalog}"
-              - "--run-id"
-              - "{{job.run_id}}"
-              - "--janelas"
-              - "{{tasks.planejar.values.janelas}}"
-        - task_key: silver
-          environment_key: default
-          depends_on:
-            - task_key: bronze
-          max_retries: 2
-          min_retry_interval_millis: 120000
-          retry_on_timeout: true
-          timeout_seconds: 5400
-          python_wheel_task:
-            package_name: compras
-            entry_point: compras-task
-            parameters:
-              - silver
-              - "--catalog"
-              - "${var.catalog}"
-              - "--run-id"
-              - "{{job.run_id}}"
-              - "--janelas"
-              - "{{tasks.planejar.values.janelas}}"
-        - task_key: gold
-          environment_key: default
-          depends_on:
-            - task_key: silver
-          max_retries: 2
-          min_retry_interval_millis: 120000
-          retry_on_timeout: true
-          timeout_seconds: 5400
-          python_wheel_task:
-            package_name: compras
-            entry_point: compras-task
-            parameters:
-              - gold
-              - "--catalog"
-              - "${var.catalog}"
-              - "--run-id"
-              - "{{job.run_id}}"
-              - "--janelas"
-              - "{{tasks.planejar.values.janelas}}"
-              - "--completo"
-              - "{{job.parameters.completo}}"
+          timeout_seconds: 10800
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.compras_medalhao.id}
         - task_key: qualidade
           environment_key: default
           depends_on:
-            - task_key: gold
+            - task_key: medalhao
           max_retries: 2
           min_retry_interval_millis: 120000
           retry_on_timeout: true
@@ -176,10 +134,24 @@ resources:
               - "{{tasks.planejar.values.janelas}}"
               - "--falhar-em-aviso"
               - "{{job.parameters.falhar_em_aviso}}"
+        # Invariantes da Silver e da Gold depois do run (src/testes/testes.sql, raise_error).
+        - task_key: testes_de_qualidade
+          depends_on:
+            - task_key: qualidade
+          max_retries: 2
+          min_retry_interval_millis: 120000
+          timeout_seconds: 3600
+          sql_task:
+            warehouse_id: ${var.warehouse_id}
+            parameters:
+              catalogo: ${var.catalog}
+            file:
+              path: ../src/testes/testes.sql
+              source: WORKSPACE
         - task_key: otimizar
           environment_key: default
           depends_on:
-            - task_key: qualidade
+            - task_key: testes_de_qualidade
           max_retries: 2
           min_retry_interval_millis: 120000
           retry_on_timeout: true

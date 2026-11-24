@@ -56,7 +56,12 @@ SCHEMA_VOLUME = StructType(
 
 
 def _detalhe(spark: SparkSession, tabela: str) -> tuple[int, int]:
-    d = spark.sql(f"DESCRIBE DETAIL {tabela}").first()
+    """Arquivos e bytes da tabela; (0, 0) quando o tipo de tabela não expõe o detalhe."""
+    try:
+        d = spark.sql(f"DESCRIBE DETAIL {tabela}").first()
+    except Exception as exc:  # views materializadas do pipeline em alguns runtimes
+        log.warning("DESCRIBE DETAIL indisponível para %s: %s", tabela, exc)
+        return 0, 0
     return int(d.numFiles or 0), int(d.sizeInBytes or 0)
 
 

@@ -92,6 +92,16 @@ QUARENTENA = StructType(
     ]
 )
 
+# Campos do registro já vistos por entidade (SCHEMA-NOVA-COLUNA).
+CHAVES_CONHECIDAS = StructType(
+    [
+        StructField("entidade", StringType()),
+        StructField("chave", StringType()),
+        StructField("primeira_vez", TimestampType()),
+        StructField("run_id", StringType()),
+    ]
+)
+
 
 def criar_estrutura(spark: SparkSession, settings: Settings) -> None:
     """Idempotente: catálogo, schemas, volume do landing e tabelas de controle/qualidade."""
@@ -123,6 +133,12 @@ def criar_estrutura(spark: SparkSession, settings: Settings) -> None:
         settings.dq_resultados,
         DQ_RESULTADOS,
         comentario="Resultado de cada regra de qualidade por run/entidade/janela",
+    )
+    garantir_tabela(
+        spark,
+        settings.tabela("quality", "chaves_conhecidas"),
+        CHAVES_CONHECIDAS,
+        comentario="Campos de cada entidade já vistos na fonte (SCHEMA-NOVA-COLUNA)",
     )
     for entidade in ENTIDADES_QUARENTENA:
         garantir_tabela(

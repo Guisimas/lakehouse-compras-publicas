@@ -1,13 +1,14 @@
 """Entrypoint das tasks do Databricks Workflows (``compras-task <etapa> ...``).
 
-Etapas, na ordem do job diário::
+Ordem do job semanal::
 
-    planejar → ingestao → bronze → silver → gold → qualidade → otimizar
+    planejar → ingestao → medalhao (pipeline) → qualidade → testes_de_qualidade → otimizar
 
-Cada etapa é idempotente. ``planejar`` decide as janelas do run e as publica como task
-value (``janelas``); as demais recebem ``--janelas {{tasks.planejar.values.janelas}}``.
-O ``run_id`` é o id do run do job, compartilhado por todas as tasks (e mantido nos
-retries), o que liga Bronze → Silver → Gold do mesmo run.
+Bronze, Silver e Gold ficam no pipeline declarativo ``compras_medalhao`` (``src/pipeline``);
+aqui ficam as etapas imperativas. Cada etapa é idempotente. ``planejar`` decide as janelas do
+run e as publica como task value (``janelas``); ingestão e qualidade recebem
+``--janelas {{tasks.planejar.values.janelas}}``. O ``run_id`` é o id do run do job, gravado
+pela ingestão em cada página e levado pelo pipeline até a Gold.
 """
 
 from __future__ import annotations
@@ -20,10 +21,9 @@ from datetime import date, timedelta
 
 from compras.common.runtime import hoje_brt, novo_run_id, parse_data, planejar_janelas
 from compras.config import ENTIDADES, Settings
+from compras.silver.ordem import ORDEM_SILVER  # noqa: F401 (usado pelos testes)
 
 log = logging.getLogger("compras.tasks")
-
-ORDEM_SILVER = ("orgaos", "catalogo", "licitacoes", "itens_compra", "contratos", "fornecedores")
 
 
 def _bool(v: str | bool) -> bool:
@@ -47,9 +47,9 @@ def _set_task_value(chave: str, valor: str) -> None:
 
 # ====================================================================== etapas
 def etapa_planejar(args: argparse.Namespace, settings: Settings) -> None:
-    from compras.bronze.controle import ler_watermark
     from compras.common.spark import obter_spark
     from compras.common.tabelas import criar_estrutura
+    from compras.quality.controle import ler_watermark
 
     spark = obter_spark()
     criar_estrutura(spark, settings)
@@ -114,117 +114,30 @@ def etapa_ingestao(args: argparse.Namespace, settings: Settings) -> None:
         )
 
 
-def etapa_bronze(args: argparse.Namespace, settings: Settings) -> None:
-    from compras.bronze.controle import sincronizar_controle
-    from compras.bronze.load import carregar_janela, chaves_carregadas
-    from compras.common.spark import obter_spark
-    from compras.ingestion.control import Controle
-    from compras.ingestion.endpoints import eh_snapshot
-    from compras.ingestion.landing import Landing
-    from compras.ingestion.storage import LocalStorage
-    from compras.quality.results import RegistradorDQ, Resultado
-
-    spark = obter_spark()
-    storage = LocalStorage()
-    landing = Landing(storage, settings.landing)
-    sincronizar_controle(spark, settings, Controle(storage, settings.landing))
-    dq = RegistradorDQ(spark, settings, args.run_id)
-    pedidas = {j.isoformat() for j in _janelas(args.janelas)}
-    for ent in args.entidades:
-        no_landing = set(landing.chaves(ent))
-        carregadas = chaves_carregadas(spark, settings, ent)
-        pendentes = no_landing - carregadas  # inclui CSV, anuais e snapshots vindos da CLI
-        if eh_snapshot(ent):
-            chaves = sorted(pendentes)[-1:]  # só o snapshot mais recente ainda não carregado
-        else:
-            chaves = sorted((pedidas & no_landing) | pendentes)
-        for chave in chaves:
-            res = carregar_janela(spark, settings, storage, ent, chave, args.run_id)
-            if res.colunas_novas:
-                dq.registrar(
-                    Resultado(
-                        "SCHEMA-NOVA-COLUNA",
-                        ent,
-                        chave,
-                        "landing->bronze",
-                        res.linhas,
-                        len(res.colunas_novas),
-                        ", ".join(res.colunas_novas),
-                    )
-                )
-    dq.gravar()
-
-
-def etapa_silver(args: argparse.Namespace, settings: Settings) -> None:
-    from compras.common.spark import obter_spark
-    from compras.quality.results import FalhaCritica, RegistradorDQ
-    from compras.silver.transform import processar_entidade
-
-    spark = obter_spark()
-    dq = RegistradorDQ(spark, settings, args.run_id)
-    falhas = []
-    for ent in [e for e in ORDEM_SILVER if e in args.entidades]:
-        try:
-            processar_entidade(spark, settings, ent, args.run_id, dq)
-        except FalhaCritica as exc:  # crítica "para a entidade": as outras seguem
-            log.error("Entidade %s interrompida: %s", ent, exc)
-            falhas.append(f"{ent}: {exc}")
-    dq.gravar()
-    if falhas:
-        raise FalhaCritica(" | ".join(falhas))
-
-
-def etapa_gold(args: argparse.Namespace, settings: Settings) -> None:
-    from compras.common.delta import tabela_existe
-    from compras.common.spark import obter_spark
-    from compras.gold.dim_fornecedor import construir_dim_fornecedor
-    from compras.gold.dimensoes import (
-        construir_dim_data,
-        construir_dim_item,
-        construir_dim_modalidade,
-        construir_dim_orgao,
-    )
-    from compras.gold.fato_compras import construir_fato_compras
-    from compras.gold.fato_contratos import construir_fato_contratos
-    from compras.quality.results import RegistradorDQ
-
-    spark = obter_spark()
-    dq = RegistradorDQ(spark, settings, args.run_id)
-    if not tabela_existe(spark, settings.gold("dim_data")):
-        construir_dim_data(spark, settings)
-    construir_dim_modalidade(spark, settings)
-    # Sem snapshot de órgãos/catálogo as dimensões nascem só com o membro -1: itens vão
-    # para a quarentena (DQ-10) e sk_item = -1, de forma visível em dq_resultados.
-    construir_dim_orgao(spark, settings)
-    construir_dim_item(spark, settings)
-    construir_dim_fornecedor(spark, settings, hoje_brt())
-    completo = _bool(args.completo)
-    construir_fato_compras(spark, settings, args.run_id, dq, completo=completo)
-    construir_fato_contratos(spark, settings, args.run_id, dq, completo=completo)
-    dq.gravar()
-
-
 def etapa_qualidade(args: argparse.Namespace, settings: Settings) -> None:
+    """Depois do pipeline: quarentena, dq_resultados, DQ-16/17 e watermark do pipeline."""
     from pyspark.sql import functions as F
 
-    from compras.bronze.controle import gravar_watermark
     from compras.common.delta import tabela_existe
     from compras.common.spark import obter_spark
-    from compras.gold import fato_compras, fato_contratos
+    from compras.ingestion.control import Controle
+    from compras.ingestion.storage import LocalStorage
+    from compras.quality import pos_pipeline
+    from compras.quality.controle import gravar_watermark, sincronizar_controle
     from compras.quality.operational import checar_atualidade, checar_volume
     from compras.quality.reconciliation import checar_sks
     from compras.quality.results import RegistradorDQ
 
     spark = obter_spark()
+    sincronizar_controle(spark, settings, Controle(LocalStorage(), settings.landing))
     dq = RegistradorDQ(spark, settings, args.run_id)
+    pos_pipeline.processar(spark, settings, dq, args.run_id, hoje_brt())
     janelas = _janelas(args.janelas)
     resultados = checar_atualidade(spark, settings) + checar_volume(spark, settings, janelas)
-    # DQ-13 pós-publicação, na tabela inteira
-    for mod in (fato_compras, fato_contratos):
-        if tabela_existe(spark, settings.gold(mod.NOME)):
-            resultados.append(
-                checar_sks(spark.table(settings.gold(mod.NOME)), mod.NOME, mod.SKS, "*")
-            )
+    # DQ-13 na tabela inteira, depois da publicação
+    for nome, sks in SKS_FATOS.items():
+        if tabela_existe(spark, settings.gold(nome)):
+            resultados.append(checar_sks(spark.table(settings.gold(nome)), nome, sks, "*"))
     for r in resultados:
         dq.registrar(r)
     dq.falhar_se_critico(resultados)
@@ -264,12 +177,27 @@ def etapa_benchmark(args: argparse.Namespace, settings: Settings) -> None:
     executar_benchmark(obter_spark(), settings, args.rotulo)
 
 
+SKS_FATOS = {
+    "fato_compras": [
+        "sk_data_publicacao",
+        "sk_data_resultado",
+        "sk_orgao",
+        "sk_fornecedor",
+        "sk_item",
+        "sk_modalidade",
+    ],
+    "fato_contratos": [
+        "sk_data_inicio_vigencia",
+        "sk_data_fim_vigencia",
+        "sk_orgao",
+        "sk_fornecedor",
+        "sk_modalidade",
+    ],
+}
+
 ETAPAS = {
     "planejar": etapa_planejar,
     "ingestao": etapa_ingestao,
-    "bronze": etapa_bronze,
-    "silver": etapa_silver,
-    "gold": etapa_gold,
     "qualidade": etapa_qualidade,
     "otimizar": etapa_otimizar,
     "benchmark": etapa_benchmark,
@@ -278,7 +206,7 @@ ETAPAS = {
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="compras-task")
-    p.add_argument("etapa", choices=[*ETAPAS, "tudo"])
+    p.add_argument("etapa", choices=list(ETAPAS))
     p.add_argument("--catalog")
     p.add_argument("--landing-root")
     p.add_argument("--run-id")
@@ -290,7 +218,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--modo", choices=("incremental", "historico"), default="incremental")
     p.add_argument("--ingestao-no-job", default="true")
     p.add_argument("--forcar", default="false")
-    p.add_argument("--completo", default="false", help="Reconstrói todas as partições da Gold")
+    p.add_argument(
+        "--completo",
+        default="false",
+        help="Sem efeito desde o pipeline declarativo (a Gold é recalculada pelo motor)",
+    )
     p.add_argument("--vacuum", default="true")
     p.add_argument("--otimizar", default="true", help="false pula a task otimizar")
     p.add_argument(
@@ -319,19 +251,7 @@ def main(argv: list[str] | None = None) -> int:
         p.error(f"Entidades desconhecidas: {sorted(desconhecidas)}")
     log.info("Etapa %s | run_id=%s | catálogo=%s", args.etapa, args.run_id, settings.catalog)
 
-    if args.etapa == "tudo":  # execução local de ponta a ponta
-        etapa_planejar(args, settings)
-        if not args.janelas:
-            args.janelas = ",".join(
-                j.isoformat()
-                for j in planejar_janelas(
-                    data_inicio=args.data_inicio, data_fim=args.data_fim, ultima_janela_ok=None
-                )
-            )
-        for nome in ("ingestao", "bronze", "silver", "gold", "qualidade", "otimizar"):
-            ETAPAS[nome](args, settings)
-    else:
-        ETAPAS[args.etapa](args, settings)
+    ETAPAS[args.etapa](args, settings)
     return 0
 
 
