@@ -1,12 +1,15 @@
-"""Bronze → Silver → Gold sobre as fixtures versionadas, em Delta local.
+"""Bronze → Silver → Gold pelo pipeline declarativo, sobre as fixtures, em Delta local.
 
-Rodar: ``uv sync --extra spark && uv run pytest -m spark`` (precisa de Java 17).
+O pipeline roda pelo executor local (``fixtures/sdp_local.py``), que lê os mesmos arquivos de
+``src/pipeline``; a qualidade roda pela task do job. Rodar: ``uv sync --extra spark &&
+uv run pytest -m spark`` (precisa de Java 17).
 """
 
 from __future__ import annotations
 
 import argparse
-from datetime import date
+import itertools
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 import pytest
@@ -19,58 +22,53 @@ F = pytest.importorskip("pyspark.sql.functions")
 
 D1 = date(2026, 10, 1)
 D2 = date(2026, 10, 2)
+_SEQUENCIA = itertools.count()
 
 
-def rodar(spark, settings, run_id: str, data_carga: date = D1, completo: bool = False):
-    """Executa bronze, silver e gold como o job faria (sem ingestão/otimização)."""
-    from compras.bronze.controle import sincronizar_controle
-    from compras.bronze.load import carregar_janela, chaves_carregadas
-    from compras.common.tabelas import criar_estrutura
-    from compras.gold.dim_fornecedor import construir_dim_fornecedor
-    from compras.gold.dimensoes import (
-        construir_dim_data,
-        construir_dim_item,
-        construir_dim_modalidade,
-        construir_dim_orgao,
+def _args(run_id: str, janelas: str = "") -> argparse.Namespace:
+    return argparse.Namespace(
+        run_id=run_id,
+        janelas=janelas,
+        data_inicio=None,
+        data_fim=None,
+        dias_reprocessar="",
+        entidades=["orgaos", "catalogo", "licitacoes", "itens_compra", "contratos", "fornecedores"],
+        modo="incremental",
+        ingestao_no_job="false",
+        forcar="false",
+        completo="false",
+        vacuum="false",
+        otimizar="true",
+        intervalo_otimizacao="7",
+        falhar_em_aviso="false",
     )
-    from compras.gold.fato_compras import construir_fato_compras
-    from compras.gold.fato_contratos import construir_fato_contratos
-    from compras.ingestion.control import Controle
-    from compras.ingestion.landing import Landing
-    from compras.ingestion.storage import LocalStorage
-    from compras.quality.results import RegistradorDQ
-    from compras.silver.transform import processar_entidade
-    from compras.tasks.main import ORDEM_SILVER
+
+
+def atualizar_pipeline(spark, settings, data_carga: date = D1) -> None:
+    """Uma atualização do pipeline declarativo, com a carga no dia ``data_carga``."""
+    from compras.common.tabelas import criar_estrutura
+    from fixtures.sdp_local import PipelineLocal
 
     criar_estrutura(spark, settings)
-    storage = LocalStorage()
-    landing = Landing(storage, settings.landing)
-    sincronizar_controle(spark, settings, Controle(storage, settings.landing))
-    for ent in ORDEM_SILVER:
-        carregadas = chaves_carregadas(spark, settings, ent)
-        # recarrega tudo o que está no landing (reprocessamento) para testar idempotência
-        for chave in landing.chaves(ent):
-            if completo or chave not in carregadas:
-                carregar_janela(spark, settings, storage, ent, chave, run_id)
-    dq = RegistradorDQ(spark, settings, run_id)
-    for ent in ORDEM_SILVER:
-        processar_entidade(spark, settings, ent, run_id, dq)
-    construir_dim_data(spark, settings, date(2025, 1, 1), date(2027, 12, 31))
-    construir_dim_modalidade(spark, settings)
-    construir_dim_orgao(spark, settings)
-    construir_dim_item(spark, settings)
-    construir_dim_fornecedor(spark, settings, data_carga)
-    construir_fato_compras(spark, settings, run_id, dq, completo=completo)
-    construir_fato_contratos(spark, settings, run_id, dq, completo=completo)
-    dq.gravar()
-    return dq
+    agora = datetime.combine(data_carga, time(12)) + timedelta(seconds=next(_SEQUENCIA))
+    PipelineLocal(spark, settings, agora).atualizar()
+
+
+def rodar(spark, settings, run_id: str, data_carga: date = D1) -> None:
+    """Pipeline + task de qualidade, como o job faria (sem ingestão/otimização)."""
+    from compras.tasks import main as tasks
+
+    atualizar_pipeline(spark, settings, data_carga)
+    tasks.etapa_qualidade(_args(run_id), settings)
 
 
 def _fotografia(spark, settings):
     """Contagens e somas de todas as camadas (para comparar reexecuções)."""
+    from compras.quality.operational import bronze_vigente
+
     foto = {}
     for ent in ("licitacoes", "itens_compra", "contratos", "fornecedores", "orgaos", "catalogo"):
-        foto[f"bronze_{ent}"] = spark.table(settings.bronze(ent)).count()
+        foto[f"bronze_{ent}"] = bronze_vigente(spark, settings.bronze(ent)).count()
         foto[f"silver_{ent}"] = spark.table(settings.silver(ent)).count()
         foto[f"quarentena_{ent}"] = spark.table(settings.quarentena(ent)).count()
     fc = spark.table(settings.gold("fato_compras"))
@@ -88,7 +86,7 @@ def test_ponta_a_ponta(spark, ambiente):
     rodar(spark, ambiente, "run-1")
     s = ambiente
 
-    # ---------------- Bronze: dado como recebido + colunas de controle
+    # ---------------- Bronze: dado como recebido + colunas de controle + VARIANT
     bronze = spark.table(s.bronze("itens_compra"))
     assert bronze.count() == 8  # 7 PNCP (com a duplicata) + 1 Legado
     for col in (
@@ -99,7 +97,7 @@ def test_ponta_a_ponta(spark, ambiente):
         "run_id",
         "hash_registro",
         "payload",
-        "idCompraItem",
+        "payload_v",
     ):
         assert col in bronze.columns
 
@@ -205,9 +203,11 @@ def test_reexecucao_e_idempotente(spark, ambiente):
     escrever_landing(ambiente, api.JANELA_1)
     rodar(spark, ambiente, "run-1")
     antes = _fotografia(spark, ambiente)
-    # mesma janela de novo, recarregando a Bronze e reconstruindo toda a Gold
-    rodar(spark, ambiente, "run-2", completo=True)
+    # a mesma janela baixada de novo (páginas regravadas no landing)
+    escrever_landing(ambiente, api.JANELA_1)
+    rodar(spark, ambiente, "run-2")
     assert _fotografia(spark, ambiente) == antes
+    # nada novo no landing
     rodar(spark, ambiente, "run-3")
     assert _fotografia(spark, ambiente) == antes
 
@@ -262,7 +262,7 @@ def test_quarentena_resolvida_quando_registro_chega_corrigido(spark, ambiente):
             )
         ],
     )
-    rodar(spark, s, "run-2", completo=True)
+    rodar(spark, s, "run-2")
     q = (
         spark.table(s.quarentena("itens_compra"))
         .where(F.col("chave_registro") == "99999999999999999-1")
@@ -284,31 +284,42 @@ def test_falha_critica_bloqueia_publicacao(spark, ambiente):
     assert res["DQ-15"].status == "falha" and res["DQ-14"].status == "falha"
 
 
+def test_falha_dq01_interrompe_a_atualizacao(spark, ambiente):
+    from fixtures.sdp_local import FalhaPipeline
+
+    s = ambiente
+    escrever_landing(s, api.JANELA_1)
+    rodar(spark, s, "run-1")
+    antes = spark.table(s.silver("licitacoes")).count()
+    # o endpoint passa a mandar registros sem os campos obrigatórios (idCompra, data)
+    sem_campos = [{"objetoCompra": "sem id nem data", "valorTotalEstimado": 10.0}]
+    # um run novo da ingestão: a DQ-01 avalia o último run de cada endpoint
+    escrever_landing(
+        s,
+        [("licitacoes", "2026-10-02", "pncp_contratacoes", "mod05", sem_campos)],
+        run_id_ingestao="ing-2",
+    )
+    with pytest.raises(FalhaPipeline, match="dq01"):
+        atualizar_pipeline(spark, s, D2)
+    assert spark.table(s.silver("licitacoes")).count() == antes
+
+
 def test_tasks_do_job(spark, ambiente, monkeypatch):
-    """Executa as etapas pelo entrypoint do job (planejar → … → qualidade)."""
+    """Executa as etapas do job (planejar → ingestao → pipeline → qualidade → otimizar)."""
     from compras.tasks import main as tasks
 
     escrever_landing(ambiente, api.JANELA_1)
-    args = argparse.Namespace(
-        run_id="job-1",
-        janelas="2026-10-01",
-        data_inicio=D1,
-        data_fim=D1,
-        dias_reprocessar="",
-        entidades=list(tasks.ORDEM_SILVER),
-        modo="incremental",
-        ingestao_no_job="false",
-        forcar="false",
-        completo="false",
-        vacuum="false",
-        otimizar="true",
-        intervalo_otimizacao="7",
-        falhar_em_aviso="false",
-    )
+    args = _args("job-1", janelas="2026-10-01")
+    args.data_inicio, args.data_fim = D1, D1
     monkeypatch.setattr(tasks, "hoje_brt", lambda: D1)
-    for etapa in ("planejar", "ingestao", "bronze", "silver", "gold", "qualidade", "otimizar"):
+    tasks.ETAPAS["planejar"](args, ambiente)
+    tasks.ETAPAS["ingestao"](args, ambiente)
+    atualizar_pipeline(spark, ambiente, D1)
+    for etapa in ("qualidade", "otimizar"):
         tasks.ETAPAS[etapa](args, ambiente)
     assert spark.table(ambiente.gold("fato_compras")).count() == 4
     wm = spark.table(ambiente.ctl_watermark).where("entidade = 'pipeline'").first()
     assert wm.ultima_janela == D1
     assert spark.table(ambiente.ctl_ingestao_log).count() >= 1
+    regras = {r.regra for r in spark.table(ambiente.dq_resultados).collect()}
+    assert {"DQ-01", "DQ-02", "DQ-09", "DQ-13", "DQ-14", "DQ-15", "DQ-16"} <= regras

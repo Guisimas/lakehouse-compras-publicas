@@ -12,6 +12,8 @@ def spark(tmp_path_factory):
     from delta import configure_spark_with_delta_pip
     from pyspark.sql import SparkSession
 
+    # Os jars vêm do pacote pyspark; um SPARK_HOME de outra versão do Spark quebra a sessão.
+    os.environ.pop("SPARK_HOME", None)
     warehouse = tmp_path_factory.mktemp("warehouse")
     builder = (
         SparkSession.builder.master("local[2]")
