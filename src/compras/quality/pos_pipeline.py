@@ -21,18 +21,28 @@ from datetime import date, datetime
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
+from pyspark.sql.types import StringType, StructField, StructType, TimestampType
 
-from compras.common.delta import tabela_existe
-from compras.common.tabelas import CHAVES_CONHECIDAS
+from compras.bronze.controle import gravar_watermark
+from compras.common.delta import garantir_tabela, tabela_existe
 from compras.config import ENTIDADES, Settings
-from compras.quality.controle import gravar_watermark
-from compras.quality.quarentena import gravar_quarentena, resolver_quarentena
 from compras.quality.results import RegistradorDQ, Resultado
 from compras.silver.avaliacao import ORDEM_SILVER
 from compras.silver.rules import regras_da_entidade
 from compras.silver.schemas import COLUNAS_CONTROLE, ENTIDADES_SILVER
+from compras.silver.transform import gravar_quarentena, resolver_quarentena
 
 log = logging.getLogger(__name__)
+
+# Campos do registro já vistos por entidade (SCHEMA-NOVA-COLUNA).
+CHAVES_CONHECIDAS = StructType(
+    [
+        StructField("entidade", StringType()),
+        StructField("chave", StringType()),
+        StructField("primeira_vez", TimestampType()),
+        StructField("run_id", StringType()),
+    ]
+)
 
 ENTIDADE_CORTE = "qualidade"
 CAMADA_CORTE = "pos_pipeline"
@@ -334,6 +344,12 @@ def registrar_colunas_novas(
     Na primeira carga de cada entidade os campos são só registrados, sem aviso.
     """
     tabela_chaves = settings.tabela("quality", "chaves_conhecidas")
+    garantir_tabela(
+        spark,
+        tabela_chaves,
+        CHAVES_CONHECIDAS,
+        comentario="Campos de cada entidade já vistos na fonte (SCHEMA-NOVA-COLUNA)",
+    )
     controle = {c.lower() for c in COLUNAS_CONTROLE}
     for ent in ENTIDADES:
         bronze_t = settings.bronze(ent)

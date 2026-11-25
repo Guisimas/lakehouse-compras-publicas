@@ -38,6 +38,16 @@ variables:
       Agendamento semanal do job, segunda às 06:00 (PAUSED | UNPAUSED). Use PAUSED junto com
       ingestao_no_job=false, porque nesse caso quem inicia o job é o script de ingestão.
     default: UNPAUSED
+  catalog_sdp:
+    description: >-
+      Catálogo do pipeline declarativo (job compras-medalhao-sdp), separado do catálogo do job
+      atual enquanto os dois rodam lado a lado para comparar os resultados.
+    default: dev_compras_sdp
+  landing_sdp:
+    description: >-
+      Landing lido pelo pipeline declarativo. Na validação ele lê o landing que o job atual já
+      grava (sem baixar nada de novo).
+    default: /Volumes/dev_compras/landing/raw
   warehouse_id:
     description: SQL warehouse do dashboard
     lookup:
@@ -51,11 +61,16 @@ targets:
       catalog: dev_compras
       # Em dev o job e o alerta só rodam sob demanda (databricks bundle run).
       agendamento: PAUSED
+      # Validação do pipeline declarativo com os dados do backfill (só leitura do landing)
+      catalog_sdp: dev_compras_sdp
+      landing_sdp: /Volumes/prd_compras/landing/raw
 
   prod:
     mode: production
     variables:
       catalog: prd_compras
+      catalog_sdp: prd_compras_sdp
+      landing_sdp: /Volumes/prd_compras/landing/raw
       # Pausado durante a carga histórica (backfill em blocos), para o run semanal não gravar
       # nas mesmas tabelas ao mesmo tempo. Volta a UNPAUSED quando a carga terminar.
       agendamento: PAUSED

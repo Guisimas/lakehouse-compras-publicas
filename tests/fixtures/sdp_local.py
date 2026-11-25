@@ -184,6 +184,9 @@ class PipelineLocal:
             catalogo.createOrReplaceTempView("_catalogo_pncp")
         if existe(bronze["orgaos"]):
             orgaos = avaliacao.orgao_atributos(self.spark.table(bronze["orgaos"]))
+        runs = avaliacao.inicio_dos_runs(
+            *[self.spark.table(t) for t in bronze.values() if existe(t)]
+        )
         for nome in avaliacao.ORDEM_SILVER:
             if not existe(bronze[nome]):
                 continue
@@ -204,6 +207,7 @@ class PipelineLocal:
                 self.s.valor_maximo,
                 catalogo if nome == "itens_compra" else None,
                 orgaos if nome == "orgaos" else None,
+                runs,
             )
             self._publicar(avaliado, f"_avaliado_{nome}", "append")
 

@@ -2,7 +2,8 @@
 -- As compras pela Lei 14.133 (PNCP) e pela Lei 8.666 (Legado e compras sem licitação) chegam com
 -- campos e formatos distintos e são mapeadas para o mesmo schema. Quando a mesma compra vem de
 -- mais de uma fonte, vence a de maior prioridade (PNCP, depois Legado, depois CSV) e, entre
--- versões da mesma fonte, a de atualização mais recente. Nenhuma compra é apagada: a exclusão
+-- versões da mesma fonte, a de atualização mais recente; no empate vence o run mais recente da
+-- ingestão e, no mesmo run, o menor hash do registro, como no job atual. Nenhuma compra é apagada: a exclusão
 -- na fonte fica na coluna excluido.
 
 ---------- validos_licitacoes ----------
@@ -32,8 +33,10 @@ SELECT id_compra,
        data_processamento,
        struct(-prioridade_origem                                  AS prioridade,
               coalesce(data_atualizacao, TIMESTAMP'1900-01-01')   AS atualizacao,
+              coalesce(inicio_run, TIMESTAMP'1900-01-01')         AS run,
               data_referencia,
-              data_ingestao)                                      AS sequencia
+              translate(hash_registro, '0123456789abcdef',
+                        'fedcba9876543210')                       AS desempate) AS sequencia
 FROM STREAM(_avaliado_licitacoes)
 WHERE size(_violacoes) = 0;
 

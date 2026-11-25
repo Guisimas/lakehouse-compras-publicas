@@ -2,12 +2,15 @@
 -- O cadastro dos fornecedores muda com o tempo, e a dim_fornecedor guarda uma versão para cada
 -- mudança de razão social, porte, UF, município, situação (ativo e habilitado) ou origem do
 -- cadastro. O histórico é montado a partir de todas as consultas ao cadastro avaliadas pela
--- Silver: de cada dia vale a última consulta, e um dia só abre versão nova quando algum desses
--- atributos muda em relação ao dia anterior; os demais atributos ficam como estavam na
--- abertura da versão. Um fornecedor visto em itens ou contratos antes da primeira consulta ao
--- cadastro entra como membro inferido, com o nome usado nas compras, e ganha nova versão
--- quando o cadastro chega; estrangeiros (tipo PE) não são inferidos. A primeira versão de cada
--- fornecedor vale desde 01/01/1900, para cobrir fatos anteriores à primeira carga; cada versão
+-- Silver. O dia de carga é o do fim do run da ingestão que baixou o registro, no horário de
+-- Brasília, e não muda quando o pipeline é reprocessado. De cada dia de carga vale a última
+-- consulta, e um dia só abre versão nova quando algum desses atributos muda em relação ao
+-- anterior; os demais atributos ficam como estavam na abertura da versão. Um fornecedor visto
+-- em itens ou contratos num run anterior à primeira consulta ao cadastro entra como membro
+-- inferido, com o nome usado nas compras do run em que apareceu (o nome não muda depois), e
+-- ganha nova versão quando o cadastro chega, mesmo que no mesmo dia; estrangeiros (tipo PE) não
+-- são inferidos. A primeira versão de cada fornecedor vale desde 01/01/1900, para cobrir fatos
+-- anteriores à primeira carga; cada versão
 -- termina na véspera da seguinte, e a vigente termina em 31/12/9999. A chave substituta é
 -- derivada do fornecedor e do início da vigência, e o membro desconhecido (sk = -1) recebe as
 -- fatos sem fornecedor.
@@ -26,11 +29,15 @@ AS WITH consulta AS (
            CASE WHEN habilitado_licitar THEN 'habilitado'
                 WHEN NOT habilitado_licitar THEN 'nao_habilitado' ELSE '?' END)  AS situacao,
          'cadastro'                                                               AS origem_cadastro,
-         to_date(data_ingestao)                                                   AS dia,
-         row_number() OVER (PARTITION BY ni_fornecedor, to_date(data_ingestao)
-                            ORDER BY data_referencia DESC, data_ingestao DESC, hash_registro) AS ordem
-  FROM _avaliado_fornecedores
-  WHERE size(_violacoes) = 0
+         dia,
+         row_number() OVER (PARTITION BY ni_fornecedor, dia
+                            ORDER BY data_atualizacao DESC, inicio_run DESC, hash_registro) AS ordem
+  FROM (
+    SELECT *,
+           to_date(from_utc_timestamp(coalesce(fim_run, data_ingestao), 'America/Sao_Paulo')) AS dia
+    FROM _avaliado_fornecedores
+    WHERE size(_violacoes) = 0
+  )
 ),
 cadastro AS (
   SELECT ni_fornecedor, tipo_pessoa, razao_social, porte_id, porte_nome, natureza_juridica_nome,
@@ -40,29 +47,38 @@ cadastro AS (
   WHERE ordem = 1
 ),
 primeira_consulta AS (
-  SELECT ni_fornecedor, min(dia) AS dia
-  FROM cadastro
+  SELECT ni_fornecedor, min(coalesce(inicio_run, data_ingestao)) AS inicio
+  FROM _avaliado_fornecedores
+  WHERE size(_violacoes) = 0
   GROUP BY ni_fornecedor
 ),
-primeira_compra AS (
-  SELECT ni_fornecedor, min(to_date(data_ingestao)) AS dia
+compra AS (
+  SELECT ni_fornecedor, tipo_pessoa, nome_fornecedor,
+         coalesce(ultima_alteracao_run_id, 'sem_run')                             AS run,
+         coalesce(inicio_run, data_ingestao)                                      AS inicio,
+         to_date(from_utc_timestamp(coalesce(fim_run, data_ingestao), 'America/Sao_Paulo')) AS dia
   FROM (
-    SELECT ni_fornecedor, tipo_pessoa, data_ingestao FROM _avaliado_itens_compra WHERE size(_violacoes) = 0
+    SELECT ni_fornecedor, tipo_pessoa, nome_fornecedor, ultima_alteracao_run_id, inicio_run,
+           fim_run, data_ingestao
+    FROM _avaliado_itens_compra WHERE size(_violacoes) = 0
     UNION ALL
-    SELECT ni_fornecedor, tipo_pessoa, data_ingestao FROM _avaliado_contratos WHERE size(_violacoes) = 0
+    SELECT ni_fornecedor, tipo_pessoa, nome_fornecedor, ultima_alteracao_run_id, inicio_run,
+           fim_run, data_ingestao
+    FROM _avaliado_contratos WHERE size(_violacoes) = 0
   )
   WHERE ni_fornecedor IS NOT NULL AND coalesce(tipo_pessoa, '') <> 'PE'
+),
+primeira_compra AS (
+  SELECT ni_fornecedor, min_by(run, inicio) AS run, min_by(dia, inicio) AS dia,
+         min(inicio) AS inicio
+  FROM compra
   GROUP BY ni_fornecedor
 ),
 nome_nas_compras AS (
-  SELECT ni_fornecedor, min(tipo_pessoa) AS tipo_pessoa, max(nome_fornecedor) AS razao_social
-  FROM (
-    SELECT ni_fornecedor, tipo_pessoa, nome_fornecedor FROM silver_itens_compra
-    UNION ALL
-    SELECT ni_fornecedor, tipo_pessoa, nome_fornecedor FROM silver_contratos
-  )
-  WHERE ni_fornecedor IS NOT NULL AND coalesce(tipo_pessoa, '') <> 'PE'
-  GROUP BY ni_fornecedor
+  SELECT c.ni_fornecedor, min(c.tipo_pessoa) AS tipo_pessoa, max(c.nome_fornecedor) AS razao_social
+  FROM compra c
+  JOIN primeira_compra p ON p.ni_fornecedor = c.ni_fornecedor AND p.run = c.run
+  GROUP BY c.ni_fornecedor
 ),
 inferido AS (
   SELECT n.ni_fornecedor, n.tipo_pessoa, n.razao_social,
@@ -75,10 +91,11 @@ inferido AS (
   FROM nome_nas_compras n
   JOIN primeira_compra c ON c.ni_fornecedor = n.ni_fornecedor
   LEFT JOIN primeira_consulta p ON p.ni_fornecedor = n.ni_fornecedor
-  WHERE p.dia IS NULL OR c.dia < p.dia
+  WHERE p.inicio IS NULL OR c.inicio < p.inicio
 ),
 eventos AS (
   SELECT *,
+         CASE WHEN origem_cadastro = 'inferido' THEN 0 ELSE 1 END                 AS ordem_origem,
          sha2(concat_ws('␟',
            coalesce(CAST(razao_social AS STRING), '␀'), coalesce(CAST(porte_nome AS STRING), '␀'),
            coalesce(CAST(uf AS STRING), '␀'), coalesce(CAST(municipio AS STRING), '␀'),
@@ -87,13 +104,13 @@ eventos AS (
 ),
 mudancas AS (
   SELECT *,
-         lag(hash_atributos) OVER (PARTITION BY ni_fornecedor ORDER BY dia)        AS hash_anterior
+         lag(hash_atributos) OVER (PARTITION BY ni_fornecedor ORDER BY dia, ordem_origem) AS hash_anterior
   FROM eventos
 ),
 versoes AS (
   SELECT *,
-         row_number() OVER (PARTITION BY ni_fornecedor ORDER BY dia)              AS numero_versao,
-         lead(dia) OVER (PARTITION BY ni_fornecedor ORDER BY dia)                 AS inicio_seguinte
+         row_number() OVER (PARTITION BY ni_fornecedor ORDER BY dia, ordem_origem) AS numero_versao,
+         lead(dia) OVER (PARTITION BY ni_fornecedor ORDER BY dia, ordem_origem) AS inicio_seguinte
   FROM mudancas
   WHERE hash_anterior IS NULL OR hash_anterior <> hash_atributos
 ),

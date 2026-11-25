@@ -16,10 +16,11 @@ VARREDURAS_MEDIA = 4  # DQ-17 de entidades com varredura: média das 4 anteriore
 
 
 def bronze_vigente(spark: SparkSession, tabela: str) -> DataFrame:
-    """Bronze só com a versão mais recente de cada arquivo do landing.
+    """Bronze do pipeline declarativo só com a carga mais recente de cada arquivo do landing.
 
-    A Bronze anexa de novo os registros de uma página baixada outra vez (reprocessamento das
-    janelas antigas); para contar volume vale só a última carga de cada arquivo.
+    Lá a Bronze anexa de novo os registros de uma página baixada outra vez; para contar volume
+    vale só a última carga de cada arquivo. Na Bronze do job atual (``replaceWhere``) o
+    resultado é o da própria tabela.
     """
     w = Window.partitionBy("arquivo_origem")
     return (
@@ -71,20 +72,29 @@ def checar_atualidade(spark: SparkSession, settings: Settings) -> list[Resultado
     return resultados
 
 
-def checar_volume(spark: SparkSession, settings: Settings, janelas: list[date]) -> list[Resultado]:
-    """DQ-17: linhas da janela dentro de ±30% da média das 28 janelas anteriores (Bronze)."""
+def checar_volume(
+    spark: SparkSession, settings: Settings, janelas: list[date], vigente: bool = False
+) -> list[Resultado]:
+    """DQ-17: linhas da janela dentro de ±30% da média das 28 janelas anteriores (Bronze).
+
+    ``vigente``: Bronze do pipeline declarativo, contada pela carga mais recente de cada arquivo.
+    """
+
+    def ler(tabela: str) -> DataFrame:
+        return bronze_vigente(spark, tabela) if vigente else spark.table(tabela)
+
     resultados = []
     for ent in ENTIDADES_FATOS:
         tabela = settings.bronze(ent)
         if not tabela_existe(spark, tabela) or not janelas:
             continue
         if eh_varredura(ent):
-            resultados.extend(_volume_varredura(spark, settings, ent, janelas))
+            resultados.extend(_volume_varredura(ler(tabela), settings, ent, janelas))
             continue
         inicio = min(janelas) - timedelta(days=settings.volume_dias_media)
         contagens = {
             r.data_referencia: r["count"]
-            for r in bronze_vigente(spark, tabela)
+            for r in ler(tabela)
             .where((F.col("tipo_janela") == "dia") & (F.col("data_referencia") >= F.lit(inicio)))
             .groupBy("data_referencia")
             .count()
@@ -129,7 +139,7 @@ def checar_volume(spark: SparkSession, settings: Settings, janelas: list[date]) 
 
 
 def _volume_varredura(
-    spark: SparkSession, settings: Settings, ent: str, janelas: list[date]
+    bronze: DataFrame, settings: Settings, ent: str, janelas: list[date]
 ) -> list[Resultado]:
     """DQ-17 para varreduras: cada uma comparada à média das anteriores.
 
@@ -138,8 +148,7 @@ def _volume_varredura(
     """
     contagens = {
         r.data_referencia: r["count"]
-        for r in bronze_vigente(spark, settings.bronze(ent))
-        .where(F.col("tipo_janela") == "varredura")
+        for r in bronze.where(F.col("tipo_janela") == "varredura")
         .groupBy("data_referencia")
         .count()
         .collect()

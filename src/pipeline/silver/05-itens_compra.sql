@@ -2,7 +2,8 @@
 -- Os itens das compras pelas duas leis são mapeados para o mesmo schema, com o fornecedor
 -- identificado por CNPJ (só dígitos) ou CPF mascarado, e o valor unitário ou total completado
 -- quando a fonte só traz um dos dois. Quando o mesmo item vem de mais de uma fonte, vence a de
--- maior prioridade e, entre versões da mesma fonte, a de atualização mais recente.
+-- maior prioridade e, entre versões da mesma fonte, a de atualização mais recente; no empate
+-- vence o run mais recente da ingestão e, no mesmo run, o menor hash do registro.
 
 ---------- validos_itens_compra ----------
 CREATE TEMPORARY VIEW validos_itens_compra AS
@@ -39,8 +40,10 @@ SELECT id_compra_item,
        data_processamento,
        struct(-prioridade_origem                                  AS prioridade,
               coalesce(data_atualizacao, TIMESTAMP'1900-01-01')   AS atualizacao,
+              coalesce(inicio_run, TIMESTAMP'1900-01-01')         AS run,
               data_referencia,
-              data_ingestao)                                      AS sequencia
+              translate(hash_registro, '0123456789abcdef',
+                        'fedcba9876543210')                       AS desempate) AS sequencia
 FROM STREAM(_avaliado_itens_compra)
 WHERE size(_violacoes) = 0;
 

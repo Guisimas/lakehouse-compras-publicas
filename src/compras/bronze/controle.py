@@ -1,4 +1,4 @@
-"""Controle: espelho dos logs da ingestão (JSON no landing) e watermarks em Delta."""
+"""Espelha o controle da ingestão (JSON no landing) nas tabelas Delta de controle."""
 
 from __future__ import annotations
 

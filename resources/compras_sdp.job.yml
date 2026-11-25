@@ -1,0 +1,161 @@
+# Job do pipeline declarativo, ao lado do job atual (compras-semanal), que não muda.
+# Grava no catálogo ${var.catalog_sdp}; enquanto os dois rodam juntos, lê o landing do job atual
+# e não baixa nada (ingestao_no_job = false: a task de ingestão só confere o landing).
+#   1. planejar              janelas do run (task value "janelas") e estrutura do catálogo
+#   2. ingestao              confere o landing (ou baixa da API, com ingestao_no_job = true)
+#   3. medalhao              pipeline compras-medalhao: Bronze, Silver e Gold
+#   4. qualidade             quarentena, dq_resultados, DQ-16/17 e watermark
+#   5. testes_de_qualidade   invariantes da Silver e da Gold (raise_error se falhar)
+#   6. otimizar              OPTIMIZE/VACUUM das tabelas fora do pipeline e retenção da varredura
+# Uma execução por vez: o Free Edition não comporta dois runs do pipeline ao mesmo tempo.
+
+resources:
+  jobs:
+    compras_medalhao_sdp:
+      name: compras-medalhao-sdp
+      description: >-
+        Pipeline declarativo (Lakeflow) da Bronze à Gold, com qualidade e testes, no catálogo
+        ${var.catalog_sdp}. Validação lado a lado com o job compras-semanal.
+      max_concurrent_runs: 1
+      email_notifications:
+        on_failure:
+          - ${workspace.current_user.userName}
+      parameters:
+        - name: data_inicio
+          default: ""
+        - name: data_fim
+          default: ""
+        - name: dias_reprocessar
+          default: "14,30,60,90"
+        - name: modo
+          default: incremental
+        # false: não baixa da API, só confere o landing do job atual
+        - name: ingestao_no_job
+          default: "false"
+        - name: falhar_em_aviso
+          default: "false"
+        - name: otimizar
+          default: "true"
+        - name: entidades
+          default: "orgaos+catalogo+licitacoes+itens_compra+contratos+fornecedores"
+      environments:
+        - environment_key: default
+          spec:
+            client: "2"
+            dependencies:
+              - ../dist/*.whl
+      tasks:
+        - task_key: planejar
+          environment_key: default
+          max_retries: 2
+          min_retry_interval_millis: 120000
+          timeout_seconds: 3600
+          python_wheel_task:
+            package_name: compras
+            entry_point: compras-task
+            parameters:
+              - planejar
+              - "--catalog"
+              - "${var.catalog_sdp}"
+              - "--landing-root"
+              - "${var.landing_sdp}"
+              - "--run-id"
+              - "{{job.run_id}}"
+              - "--data-inicio"
+              - "{{job.parameters.data_inicio}}"
+              - "--data-fim"
+              - "{{job.parameters.data_fim}}"
+              - "--dias-reprocessar"
+              - "{{job.parameters.dias_reprocessar}}"
+
+        - task_key: ingestao
+          environment_key: default
+          depends_on:
+            - task_key: planejar
+          max_retries: 2
+          min_retry_interval_millis: 120000
+          timeout_seconds: 21600
+          python_wheel_task:
+            package_name: compras
+            entry_point: compras-task
+            parameters:
+              - ingestao
+              - "--catalog"
+              - "${var.catalog_sdp}"
+              - "--landing-root"
+              - "${var.landing_sdp}"
+              - "--run-id"
+              - "{{job.run_id}}"
+              - "--janelas"
+              - "{{tasks.planejar.values.janelas}}"
+              - "--modo"
+              - "{{job.parameters.modo}}"
+              - "--ingestao-no-job"
+              - "{{job.parameters.ingestao_no_job}}"
+              - "--entidades"
+              - "{{job.parameters.entidades}}"
+
+        - task_key: medalhao
+          depends_on:
+            - task_key: ingestao
+          max_retries: 1
+          min_retry_interval_millis: 120000
+          timeout_seconds: 21600
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.compras_medalhao.id}
+
+        - task_key: qualidade
+          environment_key: default
+          depends_on:
+            - task_key: medalhao
+          max_retries: 2
+          min_retry_interval_millis: 120000
+          timeout_seconds: 3600
+          python_wheel_task:
+            package_name: compras
+            entry_point: compras-task
+            parameters:
+              - qualidade_sdp
+              - "--catalog"
+              - "${var.catalog_sdp}"
+              - "--landing-root"
+              - "${var.landing_sdp}"
+              - "--run-id"
+              - "{{job.run_id}}"
+              - "--janelas"
+              - "{{tasks.planejar.values.janelas}}"
+              - "--falhar-em-aviso"
+              - "{{job.parameters.falhar_em_aviso}}"
+
+        - task_key: testes_de_qualidade
+          depends_on:
+            - task_key: qualidade
+          timeout_seconds: 3600
+          sql_task:
+            warehouse_id: ${var.warehouse_id}
+            parameters:
+              catalogo: ${var.catalog_sdp}
+            file:
+              path: ../src/testes/testes.sql
+              source: WORKSPACE
+
+        - task_key: otimizar
+          environment_key: default
+          depends_on:
+            - task_key: testes_de_qualidade
+          max_retries: 2
+          min_retry_interval_millis: 120000
+          timeout_seconds: 5400
+          python_wheel_task:
+            package_name: compras
+            entry_point: compras-task
+            parameters:
+              - otimizar_sdp
+              - "--catalog"
+              - "${var.catalog_sdp}"
+              - "--run-id"
+              - "{{job.run_id}}"
+              - "--vacuum"
+              - "true"
+              - "--otimizar"
+              - "{{job.parameters.otimizar}}"

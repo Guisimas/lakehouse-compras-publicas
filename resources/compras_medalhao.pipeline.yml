@@ -5,21 +5,22 @@
 #   bronze  src/pipeline/bronze  landing → bronze.bronze_<entidade> (Auto Loader)
 #   silver  src/pipeline/silver  avaliação, regras DQ-01..08 e silver.silver_<entidade>
 #   gold    src/pipeline/gold    dimensões, dim_fornecedor (SCD2) e fatos, com DQ-13/14/15
+# Grava no catálogo ${var.catalog_sdp}, separado do job atual, e lê o landing ${var.landing_sdp}.
+# A sessão fica em UTC, como no job atual: datas e horas sem fuso são lidas do mesmo jeito.
 # O schema padrão é silver; Bronze, Gold e quality aparecem com o nome completo nos arquivos.
 resources:
   pipelines:
     compras_medalhao:
       name: compras-medalhao
-      catalog: ${var.catalog}
+      catalog: ${var.catalog_sdp}
       schema: silver
       serverless: true
       photon: true
       channel: CURRENT
       root_path: ../src
       configuration:
-        catalog: ${var.catalog}
-        landing: /Volumes/${var.catalog}/landing/raw
-        spark.sql.session.timeZone: America/Sao_Paulo
+        catalog: ${var.catalog_sdp}
+        landing: ${var.landing_sdp}
       libraries:
         - glob:
             include: ../src/pipeline/bronze/**

@@ -2,8 +2,8 @@
 
 **Dados abertos do governo, do JSON bruto ao star schema confiável, toda semana, sem intervenção.**
 
-> **Stack:** Python 3.12 · Lakeflow Spark Declarative Pipelines (SQL + PySpark) · Delta Lake ·
-> Databricks Free Edition (serverless) · Unity Catalog · Asset Bundles · GitHub Actions
+> **Stack:** Python 3.12 · PySpark · Delta Lake · Databricks Free Edition (serverless) ·
+> Unity Catalog · Asset Bundles · GitHub Actions
 > **Fonte:** [API de Dados Abertos do Compras.gov.br](https://dadosabertos.compras.gov.br/swagger-ui/index.html)
 > (Lei 14.133 via PNCP e Lei 8.666 via Legado), mais a [API do PNCP](https://pncp.gov.br/api/pncp/swagger-ui/index.html)
 > para o código do catálogo dos itens
@@ -78,35 +78,25 @@ responde perguntas como:
 ![Arquitetura do Lakehouse de Compras Públicas Federais](docs/arquitetura.svg)
 
 O job `compras-semanal` roda toda **segunda às 06:00** com as tasks
-`planejar → ingestao → medalhao → qualidade → testes_de_qualidade → otimizar`:
+`planejar → ingestao → bronze → silver → gold → qualidade → otimizar`:
 
 1. **planejar** calcula as janelas: os dias desde o último run até ontem e, para cada um deles,
    os mesmos dias 14, 30, 60 e 90 dias antes. A fonte publica os itens com cerca de duas
    semanas de atraso e o resultado do pregão com semanas ou meses; por isso essas janelas
    antigas são baixadas de novo, mesmo já tendo sido baixadas (vazias ou incompletas).
-2. **ingestao** (Python) baixa da API para o landing. Contratos usam uma varredura de 365 dias
-   por órgão federal; órgãos e catálogo são recarregados por inteiro. Os itens do PNCP chegam
-   sem o código do catálogo, que é buscado na API do PNCP, uma chamada por compra.
-3. **medalhao** é o pipeline declarativo `compras-medalhao` (Lakeflow Spark Declarative
-   Pipelines, `src/pipeline/`):
-   - **Bronze** (SQL): o Auto Loader lê só as páginas novas ou regravadas do landing; um
-     registro por linha, com `payload` e `payload_v` (VARIANT);
-   - **Silver** (PySpark + SQL): mapeamento 8.666 × 14.133, tipagem e regras DQ-01 a DQ-08
-     geradas de `compras.silver.schemas`; a versão vencedora de cada registro por `AUTO CDC`;
-   - **Gold** (SQL): dimensões, `dim_fornecedor` SCD 2 e fatos. As regras DQ-13/14/15 são
-     expectations `FAIL UPDATE` antes das fatos: divergência = nada publicado.
-4. **qualidade** (Python) grava a quarentena (com `resolvido` quando o registro chega
-   corrigido), o `dq_resultados` de cada regra, atualidade e volume, e avança o watermark;
-   **testes_de_qualidade** (SQL) confere os invariantes da Silver e da Gold com `raise_error`;
-   **otimizar** faz OPTIMIZE e VACUUM das tabelas fora do pipeline e a retenção das varreduras.
-
-As tabelas do pipeline usam clustering líquido e a otimização automática do Databricks.
+2. **ingestao** baixa da API para o landing. Contratos usam uma varredura de 365 dias por órgão
+   federal; órgãos e catálogo são recarregados por inteiro. Os itens do PNCP chegam sem o código
+   do catálogo, que é buscado na API do PNCP, uma chamada por compra.
+3. **bronze → silver → gold** processam só o que mudou no run. O `run_id` do job liga as três
+   camadas, e a Gold reconstrói apenas as partições `ano_mes` afetadas.
+4. **qualidade** registra as regras de atualidade e volume; **otimizar** faz OPTIMIZE, Z-ORDER
+   e VACUUM.
 
 ### Modelo Gold
 
 | Tabela | Grão | Observações |
 | --- | --- | --- |
-| `fato_compras` | 1 item de 1 licitação ou compra direta | quantidade, valor unitário e total (homologado ou estimado), cluster por `ano_mes` |
+| `fato_compras` | 1 item de 1 licitação ou compra direta | quantidade, valor unitário e total (homologado ou estimado), partição `ano_mes` |
 | `fato_contratos` | 1 contrato | valor global, parcelas, acumulado, prazo; **nunca somar com `fato_compras`** |
 | `dim_fornecedor` | CNPJ / CPF mascarado | **SCD tipo 2** (razão social, porte, UF, município, situação) |
 | `dim_orgao` | UASG | SCD tipo 1, com órgão e órgão superior |
@@ -115,30 +105,82 @@ As tabelas do pipeline usam clustering líquido e a otimização automática do 
 | `dim_data` | dia | gerada, de 2010 a 2035 |
 
 Toda dimensão tem um membro desconhecido (`sk = -1`). Toda linha da Gold é rastreável até o
-arquivo de origem por `arquivo_origem` e `run_id` (`sql/rastreabilidade.sql`); o `run_id` da
-fato é o do run que alterou o registro na Silver por último.
+arquivo de origem por `arquivo_origem` e `run_id` (`sql/rastreabilidade.sql`).
+
+---
+
+## 🔀 Pipeline declarativo (etapa 2, em validação)
+
+O projeto é feito em duas etapas: **(1)** o pipeline completo com tasks Python e o backfill,
+descrito acima e em produção; **(2)** a migração para as ferramentas nativas do Databricks,
+sem mudar os resultados. A etapa 2 roda **ao lado** da etapa 1, sem alterar o job atual:
+
+| | Etapa 1 (atual) | Etapa 2 (validação) |
+| --- | --- | --- |
+| Job | `compras-semanal` / `compras-backfill` | `compras-medalhao-sdp` |
+| Bronze → Gold | tasks Python (`compras-task bronze/silver/gold`) | pipeline `compras-medalhao` (Lakeflow Spark Declarative Pipelines) |
+| Catálogo | `${var.catalog}` (`prd_compras`) | `${var.catalog_sdp}` (`dev_compras_sdp` / `prd_compras_sdp`) |
+| Landing | baixa da API | lê o landing da etapa 1 (`${var.landing_sdp}`), sem baixar nada |
+
+O pipeline (`src/pipeline/`, `resources/compras_medalhao.pipeline.yml`):
+
+- **Bronze** (SQL): Auto Loader lê as páginas novas ou regravadas do landing; um registro por
+  linha, com `payload` e `payload_v` (VARIANT);
+- **Silver** (PySpark + SQL): o mesmo mapeamento 8.666 × 14.133 e as mesmas regras DQ-01 a DQ-08,
+  geradas de `compras.silver.schemas`; a versão vencedora de cada registro por `AUTO CDC`;
+- **Gold** (SQL): dimensões, `dim_fornecedor` SCD 2 e fatos, com DQ-13/14/15 como expectations
+  `FAIL UPDATE` antes das fatos: divergência = nada publicado.
+
+Depois do pipeline, a task `qualidade_sdp` grava quarentena, `dq_resultados`, DQ-16/17 e watermark,
+e a task `testes_de_qualidade` (`src/testes/testes.sql`) confere os invariantes com `raise_error`.
+
+```bash
+databricks bundle deploy -t dev
+databricks bundle run compras_medalhao_sdp -t dev
+python scripts/run_sql.py sql/comparacao_sdp.sql --profile <perfil>   # etapa 1 × etapa 2
+```
+
+**Resultado da validação em dev** (landing de nov/2025 a mai/2026): `fato_compras`, Silver de
+licitações, itens e fornecedores e `dim_fornecedor` idênticas ao job atual nas chaves comuns. Em
+órgãos e catálogo, só `data_atualizacao` difere: no job atual ela foi gravada só com a data pelo
+primeiro run do backfill (13/11/2026) e nunca regravada; o pipeline grava data e hora, como o
+código atual, e a comparação ignora essa coluna.
+
+**Roteiro da troca:**
+
+1. Termina o backfill no job atual: os blocos de junho a outubro de 2026 só com a ingestão
+   (`databricks bundle run compras_backfill -t prod --only planejar,ingestao --params ...`) e o
+   último bloco (novembro, com contratos e fornecedores) com o job inteiro, que processa tudo o
+   que ficou no landing.
+2. `databricks bundle deploy -t prod`, que cria o pipeline e o job no catálogo `prd_compras_sdp`.
+3. `python scripts/run_sql.py scripts/copiar_qualidade.sql --profile <perfil>` traz o histórico de
+   `dq_resultados`, da quarentena e do watermark.
+4. Um run do `compras-medalhao-sdp`, que processa o landing inteiro, e `sql/comparacao_sdp.sql`
+   (com `prd_compras_sdp`), agora com contratos.
+5. Com a comparação batendo: dashboard e agendamento passam para o catálogo do pipeline.
 
 ---
 
 ## 📁 Estrutura
 
 ```
-src/pipeline/       pipeline declarativo (Lakeflow): bronze/ (SQL + CSV em PySpark),
-                    silver/ (avaliação em PySpark + AUTO CDC em SQL), gold/ (SQL)
 src/compras/
-  ingestion/        cliente da API, registro de endpoints, landing, watermark, CLI
-  silver/           schema canônico 8.666/14.133, regras de linha e avaliação (usados pelo pipeline)
-  quality/          pós-pipeline: quarentena, dq_resultados, reconciliação, atualidade e volume
-  maintenance/      OPTIMIZE / VACUUM e benchmark de consultas
-  consultas/        as 7 consultas de negócio + extras, empacotadas no wheel
-  tasks/            entrypoints das tasks do job (compras-task <etapa>)
-src/testes/         testes de qualidade da Silver e da Gold (task SQL do job)
-resources/          pipeline, jobs semanal, de backfill e de benchmark, dashboard e alerta
-sql/                métricas, alerta, rastreabilidade e comparação com as tabelas legadas
-scripts/            ingestão local de emergência, run_sql.py e migração para o pipeline
-docs/               dicionário de dados
-tests/              unit (sem Spark) e spark (pipeline em Delta local), com fixtures versionadas
-.github/            CI (lint, testes, build) e deploy (dev no merge, prod na tag)
+  ingestion/    cliente da API, registro de endpoints, landing, watermark, CLI
+  bronze/       landing → Bronze (+ espelho das tabelas de controle em Delta)
+  silver/       schema canônico 8.666/14.133, regras de linha, quarentena, dedup, MERGE
+  gold/         dimensões, SCD2, fato_compras, fato_contratos
+  quality/      dq_resultados, reconciliação Silver ↔ Gold, atualidade e volume
+  maintenance/  OPTIMIZE / Z-ORDER / VACUUM e benchmark de consultas
+  consultas/    as 7 consultas de negócio + extras, empacotadas no wheel
+  tasks/        entrypoints das tasks do job (compras-task <etapa>)
+resources/      jobs semanal, de backfill e de benchmark, dashboard e alerta (Asset Bundle)
+sql/            métricas deste README, alerta de qualidade, rastreabilidade
+docs/           dicionário de dados
+src/pipeline/   pipeline declarativo da etapa 2 (Lakeflow): bronze/, silver/, gold/
+src/testes/     testes de qualidade da Silver e da Gold (task SQL do job da etapa 2)
+scripts/        ingestão local (alternativa de emergência) e run_sql.py
+tests/          unit (sem Spark) e spark (Delta local), com fixtures versionadas
+.github/        CI (lint, testes, build) e deploy (dev no merge, prod na tag)
 ```
 
 ---
@@ -172,13 +214,7 @@ tests/              unit (sem Spark) e spark (pipeline em Delta local), com fixt
    ```bash
    databricks bundle run compras_semanal -t dev
    ```
-5. **Primeira vez num catálogo que já tinha as tabelas antigas** (antes do pipeline): renomeie
-   as tabelas para `*_legado` e, depois do primeiro run, compare
-   ```bash
-   python scripts/run_sql.py scripts/migracao_sdp.sql --profile DEFAULT
-   python scripts/run_sql.py sql/comparacao_legado.sql --profile DEFAULT
-   ```
-6. **Carga histórica, se quiser** (inclui os endpoints anuais do Legado), em blocos e em ordem
+5. **Carga histórica, se quiser** (inclui os endpoints anuais do Legado), em blocos e em ordem
    cronológica. Só o último bloco inclui `contratos`: a varredura de contratos cobre 365 dias de
    uma vez e consulta o cadastro de todos os fornecedores deles (~30 mil CNPJs). As entidades
    vão separadas por `+`, porque o `--params` já usa a vírgula
@@ -203,14 +239,12 @@ desenvolvimento, que deixa o agendamento pausado; em `-t prod` ele fica ativo.
 | O que | Comando | Esperado |
 | --- | --- | --- |
 | Lint e formatação | `uv run ruff check . && uv run ruff format --check .` | sem erros |
-| Unitários (sem Spark) | `uv run pytest -m "not spark"` | 90 passando (inclui o contrato dos SQL do pipeline) |
-| Pipeline em Delta local | `uv run pytest -m spark` | 9 passando (os SQL do pipeline pelo executor local) |
+| Unitários (sem Spark) | `uv run pytest -m "not spark"` | 91 passando (inclui o contrato dos SQL do pipeline) |
+| Pipeline em Delta local | `uv run pytest -m spark` | 7 passando (Bronze → Silver → Gold) + 8 do pipeline declarativo (`test_pipeline_sdp.py`, os mesmos SQL pelo executor `tests/fixtures/sdp_local.py`) |
 | API real (opt-in) | `uv run pytest -m live -o addopts=""` | chama a API de verdade |
 
-O CI roda lint, unitários, testes com Spark (Ubuntu + Java 17) e build a cada PR. Os testes com
-Spark executam os mesmos arquivos de `src/pipeline/` pelo executor `tests/fixtures/sdp_local.py`
-(Auto Loader, AUTO CDC e expectations reproduzidos no Spark OSS 4.0). No Windows, o Spark local
-também precisa do `winutils.exe` (`HADOOP_HOME`).
+O CI roda lint, unitários, testes com Spark (Ubuntu + Java 17) e build a cada PR. No Windows, o
+Spark local também precisa do `winutils.exe` (`HADOOP_HOME`).
 
 ---
 
@@ -220,7 +254,7 @@ Nenhum dado inválido é descartado em silêncio. Cada regra tem uma de três se
 
 | Severidade | Efeito |
 | --- | --- |
-| **Crítica** | Interrompe a atualização do pipeline e nada é publicado na Gold. A fato é montada em staging e validada por expectations `FAIL UPDATE` antes de ser recalculada |
+| **Crítica** | Interrompe a etapa e nada é publicado na Gold. A fato é montada em staging e validada antes do `replaceWhere` |
 | **Quarentena** | O registro vai para `quarentena_<entidade>`, numa linha com todas as regras violadas, e é marcado `resolvido = true` quando chega corrigido |
 | **Aviso** | O pipeline segue; o resultado aparece em `dq_resultados`, no dashboard e no alerta SQL |
 
@@ -286,11 +320,9 @@ bundle:
 As três páginas de negócio têm filtros de mês, órgão, modalidade e grupo do catálogo e mostram
 só a esfera federal (a Gold guarda todas as esferas).
 
-**Benchmark de otimização:** o job `compras-benchmark` mede as 7 consultas antes e depois da
-task `otimizar`, com as tasks `benchmark --rotulo antes` → `otimizar --intervalo-otimizacao 0`
-(força o OPTIMIZE, sem VACUUM) → `benchmark --rotulo depois`. Desde o pipeline declarativo, as
-tabelas da Gold usam clustering líquido e são mantidas pelo próprio pipeline; o `otimizar` cuida
-só das tabelas de qualidade e de controle:
+**Benchmark de otimização:** o job `compras-benchmark` mede as 7 consultas antes e depois do
+OPTIMIZE/Z-ORDER, com as tasks `benchmark --rotulo antes` → `otimizar --intervalo-otimizacao 0`
+(força o OPTIMIZE, sem VACUUM) → `benchmark --rotulo depois`:
 
 ```
 databricks bundle run compras_benchmark -t prod

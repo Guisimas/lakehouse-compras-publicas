@@ -18,7 +18,26 @@ from dataclasses import dataclass, field
 from pyspark.sql import Column
 from pyspark.sql import functions as F
 
-# Colunas de controle da Bronze. Todo o resto do registro está em ``payload_v`` (VARIANT).
+
+class Fonte:
+    """Acesso tolerante às colunas da Bronze: coluna inexistente vira null."""
+
+    def __init__(self, colunas_disponiveis: list[str]):
+        self._cols = {c.lower(): c for c in colunas_disponiveis}
+
+    def c(self, *nomes: str) -> Column:
+        existentes = [F.col(f"`{self._cols[n.lower()]}`") for n in nomes if n.lower() in self._cols]
+        if not existentes:
+            return F.lit(None).cast("string")
+        texto = [F.when(F.trim(e) != "", e) for e in existentes]
+        return texto[0] if len(texto) == 1 else F.coalesce(*texto)
+
+    def tem(self, nome: str) -> bool:
+        return nome.lower() in self._cols
+
+
+# Colunas de controle da Bronze do pipeline declarativo. O resto do registro está em
+# ``payload_v`` (VARIANT).
 COLUNAS_CONTROLE = (
     "data_ingestao",
     "arquivo_origem",
@@ -27,6 +46,7 @@ COLUNAS_CONTROLE = (
     "tipo_janela",
     "run_id",
     "run_id_ingestao",
+    "baixado_em",
     "endpoint",
     "fanout",
     "sistema_origem",
@@ -36,12 +56,12 @@ COLUNAS_CONTROLE = (
 )
 
 
-class Fonte:
-    """Acesso tolerante aos campos da Bronze: campo ausente vira null.
+class FonteVariante(Fonte):
+    """Fonte do pipeline declarativo: campos lidos do ``payload_v`` (VARIANT) como texto.
 
-    Os campos do registro são lidos do ``payload_v`` (VARIANT) como texto; as colunas de
-    controle (``data_referencia``…) são lidas direto. Vazio vira null e, com vários
-    candidatos, vence o primeiro preenchido.
+    As colunas de controle (``data_referencia``…) são lidas direto. Mesmas regras da
+    ``Fonte``: vazio vira null e, com vários candidatos, vence o primeiro preenchido. Um campo
+    ausente no registro também vira null, então todo campo "existe" (``tem``).
     """
 
     def __init__(self, controle: tuple[str, ...] = COLUNAS_CONTROLE):
@@ -57,7 +77,6 @@ class Fonte:
         return texto[0] if len(texto) == 1 else F.coalesce(*texto)
 
     def tem(self, nome: str) -> bool:
-        """Campos do payload existem por registro; a ausência aparece como coluna vazia."""
         return True
 
 

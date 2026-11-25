@@ -9,7 +9,7 @@
 -- primeiro dia do ano. Os arquivos de controle (_SUCCESS, _controle) ficam de fora. Uma
 -- página baixada de novo entra outra vez, com data_ingestao mais recente; a Silver escolhe
 -- a versão vencedora de cada registro, e as contagens usam a versão mais recente de cada
--- arquivo.
+-- arquivo. O momento do download de cada página (baixado_em) ordena os runs da ingestão.
 
 ---------- bronze_orgaos ----------
 CREATE OR REFRESH STREAMING TABLE ${catalog}.bronze.bronze_orgaos
@@ -17,7 +17,7 @@ COMMENT 'UASGs e órgãos do cadastro do SIASG, um snapshot por carga: um regist
 CLUSTER BY (data_referencia, endpoint)
 AS WITH envelopes AS (
   SELECT _metadata.file_path                                                     AS arquivo_origem,
-         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string>>').meta AS meta,
+         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string,baixado_em:string>>').meta AS meta,
          get_json_object(value, '$.payload')                                     AS resposta,
          regexp_extract(url_decode(_metadata.file_path), 'data_referencia=([^/]+)/', 1) AS chave
   FROM STREAM read_files(
@@ -47,6 +47,7 @@ SELECT
   meta.tipo_janela                                                               AS tipo_janela,
   meta.run_id                                                                    AS run_id,
   meta.run_id                                                                    AS run_id_ingestao,
+  try_cast(meta.baixado_em AS TIMESTAMP)                                         AS baixado_em,
   meta.endpoint                                                                  AS endpoint,
   meta.fanout                                                                    AS fanout,
   meta.sistema_origem                                                            AS sistema_origem,
@@ -64,7 +65,7 @@ COMMENT 'Itens de material (CATMAT) e de serviço (CATSER), um snapshot por carg
 CLUSTER BY (data_referencia, endpoint)
 AS WITH envelopes AS (
   SELECT _metadata.file_path                                                     AS arquivo_origem,
-         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string>>').meta AS meta,
+         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string,baixado_em:string>>').meta AS meta,
          get_json_object(value, '$.payload')                                     AS resposta,
          regexp_extract(url_decode(_metadata.file_path), 'data_referencia=([^/]+)/', 1) AS chave
   FROM STREAM read_files(
@@ -94,6 +95,7 @@ SELECT
   meta.tipo_janela                                                               AS tipo_janela,
   meta.run_id                                                                    AS run_id,
   meta.run_id                                                                    AS run_id_ingestao,
+  try_cast(meta.baixado_em AS TIMESTAMP)                                         AS baixado_em,
   meta.endpoint                                                                  AS endpoint,
   meta.fanout                                                                    AS fanout,
   meta.sistema_origem                                                            AS sistema_origem,
@@ -111,7 +113,7 @@ COMMENT 'Licitações e compras diretas das Leis 14.133 (PNCP) e 8.666 (Legado),
 CLUSTER BY (data_referencia, endpoint)
 AS WITH envelopes AS (
   SELECT _metadata.file_path                                                     AS arquivo_origem,
-         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string>>').meta AS meta,
+         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string,baixado_em:string>>').meta AS meta,
          get_json_object(value, '$.payload')                                     AS resposta,
          regexp_extract(url_decode(_metadata.file_path), 'data_referencia=([^/]+)/', 1) AS chave
   FROM STREAM read_files(
@@ -141,6 +143,7 @@ SELECT
   meta.tipo_janela                                                               AS tipo_janela,
   meta.run_id                                                                    AS run_id,
   meta.run_id                                                                    AS run_id_ingestao,
+  try_cast(meta.baixado_em AS TIMESTAMP)                                         AS baixado_em,
   meta.endpoint                                                                  AS endpoint,
   meta.fanout                                                                    AS fanout,
   meta.sistema_origem                                                            AS sistema_origem,
@@ -158,7 +161,7 @@ COMMENT 'Itens das compras, com o código do catálogo complementado pela API do
 CLUSTER BY (data_referencia, endpoint)
 AS WITH envelopes AS (
   SELECT _metadata.file_path                                                     AS arquivo_origem,
-         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string>>').meta AS meta,
+         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string,baixado_em:string>>').meta AS meta,
          get_json_object(value, '$.payload')                                     AS resposta,
          regexp_extract(url_decode(_metadata.file_path), 'data_referencia=([^/]+)/', 1) AS chave
   FROM STREAM read_files(
@@ -188,6 +191,7 @@ SELECT
   meta.tipo_janela                                                               AS tipo_janela,
   meta.run_id                                                                    AS run_id,
   meta.run_id                                                                    AS run_id_ingestao,
+  try_cast(meta.baixado_em AS TIMESTAMP)                                         AS baixado_em,
   meta.endpoint                                                                  AS endpoint,
   meta.fanout                                                                    AS fanout,
   meta.sistema_origem                                                            AS sistema_origem,
@@ -205,7 +209,7 @@ COMMENT 'Contratos da varredura semanal de 365 dias por órgão federal: um regi
 CLUSTER BY (data_referencia, endpoint)
 AS WITH envelopes AS (
   SELECT _metadata.file_path                                                     AS arquivo_origem,
-         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string>>').meta AS meta,
+         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string,baixado_em:string>>').meta AS meta,
          get_json_object(value, '$.payload')                                     AS resposta,
          regexp_extract(url_decode(_metadata.file_path), 'data_referencia=([^/]+)/', 1) AS chave
   FROM STREAM read_files(
@@ -235,6 +239,7 @@ SELECT
   meta.tipo_janela                                                               AS tipo_janela,
   meta.run_id                                                                    AS run_id,
   meta.run_id                                                                    AS run_id_ingestao,
+  try_cast(meta.baixado_em AS TIMESTAMP)                                         AS baixado_em,
   meta.endpoint                                                                  AS endpoint,
   meta.fanout                                                                    AS fanout,
   meta.sistema_origem                                                            AS sistema_origem,
@@ -252,7 +257,7 @@ COMMENT 'Cadastro dos fornecedores que aparecem em itens e contratos: um registr
 CLUSTER BY (data_referencia, endpoint)
 AS WITH envelopes AS (
   SELECT _metadata.file_path                                                     AS arquivo_origem,
-         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string>>').meta AS meta,
+         from_json(value, 'struct<meta:struct<endpoint:string,fanout:string,pagina:int,regime_legal:string,sistema_origem:string,tipo_janela:string,data_referencia:string,run_id:string,baixado_em:string>>').meta AS meta,
          get_json_object(value, '$.payload')                                     AS resposta,
          regexp_extract(url_decode(_metadata.file_path), 'data_referencia=([^/]+)/', 1) AS chave
   FROM STREAM read_files(
@@ -282,6 +287,7 @@ SELECT
   meta.tipo_janela                                                               AS tipo_janela,
   meta.run_id                                                                    AS run_id,
   meta.run_id                                                                    AS run_id_ingestao,
+  try_cast(meta.baixado_em AS TIMESTAMP)                                         AS baixado_em,
   meta.endpoint                                                                  AS endpoint,
   meta.fanout                                                                    AS fanout,
   meta.sistema_origem                                                            AS sistema_origem,

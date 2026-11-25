@@ -35,8 +35,10 @@ from compras.silver.rules import RAW, aplicar_regras, regras_da_entidade
 from compras.silver.schemas import (
     ORGAO_ATRIBUTOS,
     EntidadeSilver,
-    Fonte,
     resolver,
+)
+from compras.silver.schemas import (
+    FonteVariante as Fonte,
 )
 
 LINHAGEM = (
@@ -248,6 +250,25 @@ def orgao_atributos(bronze_orgaos: DataFrame) -> DataFrame:
     )
 
 
+def inicio_dos_runs(*bronzes: DataFrame) -> DataFrame:
+    """Início e fim de cada run da ingestão (primeiro e último download).
+
+    No job atual, uma versão empatada (mesma fonte e mesma atualização) que chega num run
+    posterior substitui a anterior; o início do run reproduz essa ordem no ``SEQUENCE BY``.
+    O fim do run é o dia da carga da ``dim_fornecedor`` (o ``data_carga`` do job atual), que
+    não muda quando o pipeline é reprocessado.
+    """
+    partes = [b.select("run_id_ingestao", "baixado_em") for b in bronzes]
+    todos = partes[0]
+    for p in partes[1:]:
+        todos = todos.unionByName(p)
+    return (
+        todos.where(F.col("run_id_ingestao").isNotNull())
+        .groupBy(F.col("run_id_ingestao").alias("run_id_ingestao_bronze"))
+        .agg(F.min("baixado_em").alias("inicio_run"), F.max("baixado_em").alias("fim_run"))
+    )
+
+
 # ------------------------------------------------------------------ etapas
 def mapear(bronze: DataFrame, ent: EntidadeSilver) -> DataFrame:
     """Une os endpoints no schema canônico (ainda texto) + linhagem + prioridade."""
@@ -338,12 +359,20 @@ def avaliar(
     valor_maximo: int,
     catalogo: DataFrame | None = None,
     orgaos: DataFrame | None = None,
+    runs: DataFrame | None = None,
 ) -> DataFrame:
     """Lote da Bronze → lote avaliado: colunas da Silver + linhagem + ``_violacoes``.
 
-    ``payload`` só é mantido nos registros reprovados (é o que a quarentena guarda).
+    ``payload`` só é mantido nos registros reprovados (é o que a quarentena guarda);
+    ``inicio_run`` (de ``inicio_dos_runs``) entra no desempate entre versões.
     """
     mapeado = mapear(bronze, ent)
+    if runs is not None:
+        mapeado = mapeado.join(runs, on="run_id_ingestao_bronze", how="left")
+    else:
+        mapeado = mapeado.withColumn("inicio_run", F.lit(None).cast("timestamp")).withColumn(
+            "fim_run", F.lit(None).cast("timestamp")
+        )
     if ent.nome == "orgaos" and orgaos is not None:
         mapeado = mapeado.join(orgaos, on="codigo_orgao", how="left")
     if ent.nome == "orgaos" and orgaos is None:
@@ -380,6 +409,8 @@ def avaliar(
         "fonte_dados",
         F.col("data_referencia").cast("date").alias("data_referencia"),
         "data_ingestao",
+        "inicio_run",
+        "fim_run",
         F.when(F.size("_violacoes") > 0, F.col("payload")).alias("payload"),
         "chave_registro",
         "_violacoes",

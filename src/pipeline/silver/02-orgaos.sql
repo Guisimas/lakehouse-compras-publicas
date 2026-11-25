@@ -31,8 +31,10 @@ SELECT codigo_uasg,
        data_processamento,
        struct(-prioridade_origem                                  AS prioridade,
               coalesce(data_atualizacao, TIMESTAMP'1900-01-01')   AS atualizacao,
+              coalesce(inicio_run, TIMESTAMP'1900-01-01')         AS run,
               data_referencia,
-              data_ingestao)                                      AS sequencia
+              translate(hash_registro, '0123456789abcdef',
+                        'fedcba9876543210')                       AS desempate) AS sequencia
 FROM STREAM(_avaliado_orgaos)
 WHERE size(_violacoes) = 0;
 
