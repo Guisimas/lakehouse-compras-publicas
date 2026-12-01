@@ -221,11 +221,17 @@ def carregar_janela(
     return res
 
 
-def chaves_carregadas(spark: SparkSession, settings: Settings, entidade: str) -> set[str]:
+def chaves_carregadas(
+    spark: SparkSession, settings: Settings, entidade: str, run_id: str | None = None
+) -> set[str]:
+    """Chaves já presentes na Bronze; com ``run_id``, só as gravadas por esse run."""
     tabela = settings.bronze(entidade)
     if not colunas(spark, tabela):
         return set()
-    rows = spark.table(tabela).select("data_referencia", "tipo_janela").distinct().collect()
+    df = spark.table(tabela)
+    if run_id is not None:
+        df = df.where(F.col("run_id") == run_id)
+    rows = df.select("data_referencia", "tipo_janela").distinct().collect()
     return {
         str(r.data_referencia.year) if r.tipo_janela == "ano" else r.data_referencia.isoformat()
         for r in rows

@@ -139,6 +139,10 @@ def etapa_bronze(args: argparse.Namespace, settings: Settings) -> None:
             chaves = sorted(pendentes)[-1:]  # só o snapshot mais recente ainda não carregado
         else:
             chaves = sorted((pedidas & no_landing) | pendentes)
+        # Retry da task: a janela gravada por este run já está completa (a escrita por janela é
+        # atômica) e não é relida, senão cada tentativa recomeça pelas janelas pedidas.
+        neste_run = chaves_carregadas(spark, settings, ent, run_id=args.run_id)
+        chaves = [c for c in chaves if c not in neste_run]
         for chave in chaves:
             res = carregar_janela(spark, settings, storage, ent, chave, args.run_id)
             if res.colunas_novas:
