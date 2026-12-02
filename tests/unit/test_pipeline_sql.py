@@ -147,15 +147,6 @@ def test_ordem_das_tasks_do_job():
     assert "${var.catalog_sdp}" in texto
 
 
-def test_job_atual_nao_usa_o_pipeline():
-    """O job atual (compras-semanal e backfill) continua com as tasks Python de antes."""
-    texto = (RAIZ / "resources" / "compras.job.yml").read_text(encoding="utf-8")
-    for etapa in ("bronze", "silver", "gold", "qualidade", "otimizar"):
-        assert re.search(rf"^ {{8}}- task_key: {etapa}$", texto, re.M), etapa
-    assert "pipeline_task" not in texto
-    assert "catalog_sdp" not in texto
-
-
 def test_testes_de_qualidade_interrompem_com_raise_error():
     texto = (RAIZ / "src" / "testes" / "testes.sql").read_text(encoding="utf-8")
     assert "raise_error(" in texto

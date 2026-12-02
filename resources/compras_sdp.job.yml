@@ -1,8 +1,7 @@
-# Job do pipeline declarativo, ao lado do job atual (compras-semanal), que não muda.
-# Grava no catálogo ${var.catalog_sdp}; enquanto os dois rodam juntos, lê o landing do job atual
-# e não baixa nada (ingestao_no_job = false: a task de ingestão só confere o landing).
+# Job do lakehouse: baixa da API para o landing (${var.landing_sdp}) e roda o pipeline
+# declarativo no catálogo ${var.catalog_sdp}. Sem agendamento: roda sob demanda.
 #   1. planejar              janelas do run (task value "janelas") e estrutura do catálogo
-#   2. ingestao              confere o landing (ou baixa da API, com ingestao_no_job = true)
+#   2. ingestao              baixa da API (ingestao_no_job = true) ou só confere o landing
 #   3. medalhao              pipeline compras-medalhao: Bronze, Silver e Gold
 #   4. qualidade             quarentena, dq_resultados, DQ-16/17 e watermark
 #   5. testes_de_qualidade   invariantes da Silver e da Gold (raise_error se falhar)
@@ -14,8 +13,8 @@ resources:
     compras_medalhao_sdp:
       name: compras-medalhao-sdp
       description: >-
-        Pipeline declarativo (Lakeflow) da Bronze à Gold, com qualidade e testes, no catálogo
-        ${var.catalog_sdp}. Validação lado a lado com o job compras-semanal.
+        Ingestão da API e pipeline declarativo (Lakeflow) da Bronze à Gold, com qualidade e
+        testes, no catálogo ${var.catalog_sdp}.
       max_concurrent_runs: 1
       email_notifications:
         on_failure:
@@ -29,9 +28,9 @@ resources:
           default: "14,30,60,90"
         - name: modo
           default: incremental
-        # false: não baixa da API, só confere o landing do job atual
+        # true: baixa da API; false: só confere o landing (dev, ou ingestão fora do workspace)
         - name: ingestao_no_job
-          default: "false"
+          default: "${var.ingestao_no_job}"
         - name: falhar_em_aviso
           default: "false"
         - name: otimizar

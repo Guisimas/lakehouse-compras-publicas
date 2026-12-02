@@ -1,7 +1,7 @@
 # Dicionário de dados
 
-O catálogo do ambiente é `dev_compras` ou `prd_compras`. Os schemas são `landing` (Volume
-`raw`), `bronze`, `silver`, `gold`, `quality` e `ctl`. O schema canônico de cada entidade da
+O catálogo do ambiente é `dev_compras_sdp` ou `prd_compras_sdp`. Os schemas são `bronze`,
+`silver`, `gold`, `quality` e `ctl`; o JSON da API fica no Volume `prd_compras.landing.raw`. O schema canônico de cada entidade da
 Silver, com tipos e mapeamento por endpoint, está em `src/compras/silver/schemas.py`, que é a
 fonte da verdade.
 
@@ -83,9 +83,9 @@ Colunas técnicas em toda tabela Silver:
 | `quality.quarentena_<entidade>` | Registros reprovados, com a regra e o motivo |
 | `quality.benchmark_consultas`, `quality.volume_tabelas` | Benchmark de antes e depois e bytes/arquivos por tabela |
 
-## Pipeline declarativo (etapa 2) — catálogo `${var.catalog_sdp}`
+## Particularidades do pipeline declarativo
 
-As tabelas têm os mesmos nomes e colunas das acima, no catálogo do pipeline, com estas diferenças:
+As tabelas acima são mantidas pelo pipeline `compras-medalhao`, com estas particularidades:
 
 | Tabela | Diferença |
 | --- | --- |

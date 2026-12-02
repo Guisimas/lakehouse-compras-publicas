@@ -6,10 +6,10 @@ task de ingestão do próprio job. Para usar este script, faça o deploy com
 
 Baixa os últimos 7 dias até ontem, as janelas de 14 e 30 dias atrás e a varredura de
 contratos (quando vencida) direto no UC Volume e, se tudo deu certo, dispara o job
-`compras-semanal`, que processa Bronze → Gold.
+`compras-medalhao-sdp`, que roda o pipeline declarativo da Bronze à Gold.
 
 Uso manual:
-    .\scripts\ingestao_semanal.ps1 -JobId 123456789 -Catalogo dev_compras
+    .\scripts\ingestao_semanal.ps1 -JobId 123456789 -Catalogo prd_compras
 
 Agendar no Windows (toda segunda às 7h; o computador precisa estar ligado):
     $acao = New-ScheduledTaskAction -Execute "powershell.exe" `

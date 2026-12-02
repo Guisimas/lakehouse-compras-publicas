@@ -1,5 +1,6 @@
-# Benchmark de otimização (sob demanda): mede as consultas de negócio, força o OPTIMIZE/Z-ORDER
-# e mede de novo. Resultado em quality.benchmark_consultas e quality.volume_tabelas.
+# Benchmark das consultas de negócio (sob demanda): roda as 7 consultas de
+# src/compras/consultas três vezes cada sobre a Gold do pipeline declarativo e grava a mediana
+# em quality.benchmark_consultas e o volume das tabelas em quality.volume_tabelas.
 #
 #   databricks bundle run compras_benchmark -t prod
 
@@ -8,11 +9,14 @@ resources:
     compras_benchmark:
       name: compras-benchmark
       description: >-
-        Mede as consultas de negócio antes e depois do OPTIMIZE/Z-ORDER (forçado, sem VACUUM).
+        Mede o tempo das consultas de negócio sobre a Gold do pipeline declarativo.
       max_concurrent_runs: 1
       email_notifications:
         on_failure:
           - ${workspace.current_user.userName}
+      parameters:
+        - name: rotulo
+          default: medicao
       environments:
         - environment_key: default
           spec:
@@ -20,7 +24,7 @@ resources:
             dependencies:
               - ../dist/*.whl
       tasks:
-        - task_key: benchmark_antes
+        - task_key: benchmark
           environment_key: default
           timeout_seconds: 3600
           python_wheel_task:
@@ -29,38 +33,6 @@ resources:
             parameters:
               - benchmark
               - "--catalog"
-              - "${var.catalog}"
+              - "${var.catalog_sdp}"
               - "--rotulo"
-              - antes
-        - task_key: otimizar
-          environment_key: default
-          depends_on:
-            - task_key: benchmark_antes
-          timeout_seconds: 5400
-          python_wheel_task:
-            package_name: compras
-            entry_point: compras-task
-            parameters:
-              - otimizar
-              - "--catalog"
-              - "${var.catalog}"
-              - "--run-id"
-              - "{{job.run_id}}"
-              - "--vacuum"
-              - "false"
-              - "--intervalo-otimizacao"
-              - "0"
-        - task_key: benchmark_depois
-          environment_key: default
-          depends_on:
-            - task_key: otimizar
-          timeout_seconds: 3600
-          python_wheel_task:
-            package_name: compras
-            entry_point: compras-task
-            parameters:
-              - benchmark
-              - "--catalog"
-              - "${var.catalog}"
-              - "--rotulo"
-              - depois
+              - "{{job.parameters.rotulo}}"

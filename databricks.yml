@@ -3,7 +3,7 @@
 #
 #   databricks bundle validate -t dev
 #   databricks bundle deploy   -t dev
-#   databricks bundle run compras_semanal -t dev
+#   databricks bundle run compras_medalhao_sdp -t dev
 #
 # O host do workspace vem do perfil da CLI (`databricks auth login`), não do repositório.
 
@@ -24,29 +24,27 @@ artifacts:
     dynamic_version: true
 
 variables:
-  catalog:
-    description: Catálogo do Unity Catalog (Free Edition sem permissão de criar catálogo → use "workspace")
-    default: dev_compras
   ingestao_no_job:
     description: >-
-      "true": a task de ingestão do job baixa os dados da API (modo padrão). "false" só em
-      emergência, quando o workspace não alcança dadosabertos.compras.gov.br: a ingestão roda
-      fora (scripts/ingestao_semanal.ps1) e o job apenas confere o landing.
+      "true": a task de ingestão do job baixa os dados da API para o landing (padrão em prod).
+      "false": o job só confere o landing; usado em dev, que lê o landing de prod, e em
+      emergência, quando o workspace não alcança dadosabertos.compras.gov.br e a ingestão roda
+      fora (scripts/ingestao_semanal.ps1).
     default: "true"
   agendamento:
     description: >-
-      Agendamento semanal do job, segunda às 06:00 (PAUSED | UNPAUSED). Use PAUSED junto com
-      ingestao_no_job=false, porque nesse caso quem inicia o job é o script de ingestão.
+      Agendamento do alerta de qualidade, segunda às 20:00 (PAUSED | UNPAUSED). O job
+      compras-medalhao-sdp não tem agendamento: roda sob demanda.
     default: UNPAUSED
   catalog_sdp:
     description: >-
-      Catálogo do pipeline declarativo (job compras-medalhao-sdp), separado do catálogo do job
-      atual enquanto os dois rodam lado a lado para comparar os resultados.
+      Catálogo do pipeline declarativo (job compras-medalhao-sdp): Bronze, Silver, Gold,
+      qualidade e controle.
     default: dev_compras_sdp
   landing_sdp:
     description: >-
-      Landing lido pelo pipeline declarativo. Na validação ele lê o landing que o job atual já
-      grava (sem baixar nada de novo).
+      Volume onde a ingestão grava o JSON da API e de onde o pipeline lê. Fica em
+      prd_compras.landing, onde está todo o histórico baixado desde o backfill.
     default: /Volumes/dev_compras/landing/raw
   warehouse_id:
     description: SQL warehouse do dashboard
@@ -58,21 +56,18 @@ targets:
     mode: development
     default: true
     variables:
-      catalog: dev_compras
-      # Em dev o job e o alerta só rodam sob demanda (databricks bundle run).
+      # Em dev o alerta só roda sob demanda.
       agendamento: PAUSED
-      # Validação do pipeline declarativo com os dados do backfill (só leitura do landing)
+      # Dev lê o landing de prod e não baixa nada, para não gravar no landing de produção.
       catalog_sdp: dev_compras_sdp
       landing_sdp: /Volumes/prd_compras/landing/raw
+      ingestao_no_job: "false"
 
   prod:
     mode: production
     variables:
-      catalog: prd_compras
       catalog_sdp: prd_compras_sdp
       landing_sdp: /Volumes/prd_compras/landing/raw
-      # Pausado durante a carga histórica (backfill em blocos), para o run semanal não gravar
-      # nas mesmas tabelas ao mesmo tempo. Volta a UNPAUSED quando a carga terminar.
       agendamento: PAUSED
     workspace:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

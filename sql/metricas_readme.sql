@@ -1,5 +1,5 @@
 -- Métricas reais para o README. Rode depois do backfill completo.
--- USE CATALOG dev_compras;
+-- USE CATALOG prd_compras_sdp;
 
 -- 1. Linhas por camada e entidade
 SELECT 'bronze' AS camada, 'licitacoes' AS entidade, COUNT(*) AS linhas FROM bronze.bronze_licitacoes

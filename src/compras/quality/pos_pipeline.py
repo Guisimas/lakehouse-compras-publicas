@@ -26,11 +26,11 @@ from pyspark.sql.types import StringType, StructField, StructType, TimestampType
 from compras.bronze.controle import gravar_watermark
 from compras.common.delta import garantir_tabela, tabela_existe
 from compras.config import ENTIDADES, Settings
+from compras.quality.quarentena import gravar_quarentena, resolver_quarentena
 from compras.quality.results import RegistradorDQ, Resultado
 from compras.silver.avaliacao import ORDEM_SILVER
 from compras.silver.rules import regras_da_entidade
 from compras.silver.schemas import COLUNAS_CONTROLE, ENTIDADES_SILVER
-from compras.silver.transform import gravar_quarentena, resolver_quarentena
 
 log = logging.getLogger(__name__)
 

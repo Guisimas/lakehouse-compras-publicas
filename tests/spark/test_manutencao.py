@@ -10,7 +10,7 @@ pytestmark = pytest.mark.spark
 
 
 def test_reter_varreduras_mantem_as_mais_recentes(spark, ambiente):
-    from compras.maintenance.optimize import VARREDURAS_RETIDAS, otimizar
+    from compras.maintenance.optimize import VARREDURAS_RETIDAS, otimizar_sdp
 
     tabela = ambiente.bronze("contratos")
     varreduras = [date(2026, 9, 1) + timedelta(days=7 * i) for i in range(7)]
@@ -20,7 +20,7 @@ def test_reter_varreduras_mantem_as_mais_recentes(spark, ambiente):
         linhas, "tipo_janela string, data_referencia date, id string"
     ).write.format("delta").saveAsTable(tabela)
 
-    otimizar(spark, ambiente, vacuum=False, intervalo_dias=0)
+    otimizar_sdp(spark, ambiente, vacuum=False, intervalo_dias=0)
 
     restantes = {
         (r.tipo_janela, r.data_referencia)
@@ -31,5 +31,5 @@ def test_reter_varreduras_mantem_as_mais_recentes(spark, ambiente):
     assert spark.table(tabela).count() == 2 * VARREDURAS_RETIDAS + 1
 
     # Rodar de novo não apaga mais nada
-    otimizar(spark, ambiente, vacuum=False, intervalo_dias=0)
+    otimizar_sdp(spark, ambiente, vacuum=False, intervalo_dias=0)
     assert spark.table(tabela).count() == 2 * VARREDURAS_RETIDAS + 1
