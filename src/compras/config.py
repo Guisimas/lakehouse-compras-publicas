@@ -23,7 +23,7 @@ def _env(nome: str, padrao: str) -> str:
 
 @dataclass(frozen=True)
 class Settings:
-    catalog: str = field(default_factory=lambda: _env("CATALOG", "dev_compras"))
+    catalog: str = field(default_factory=lambda: _env("CATALOG", "dev_compras_sdp"))
     # Raiz do landing. No Databricks: /Volumes/<catalog>/landing/raw. Local: ./data/landing
     landing_root: str = field(default_factory=lambda: _env("LANDING_ROOT", ""))
     api_base_url: str = field(

@@ -23,7 +23,7 @@ Databricks CLI (`databricks auth login`).
 #>
 param(
     [Parameter(Mandatory = $true)][long]$JobId,
-    [string]$Catalogo = "dev_compras",
+    [string]$Catalogo = "prd_compras",
     [string]$Perfil = "DEFAULT"
 )
 

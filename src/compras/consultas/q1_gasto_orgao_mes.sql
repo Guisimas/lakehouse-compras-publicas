@@ -1,6 +1,6 @@
 -- Q1. Quais órgãos têm os maiores gastos, por ano e mês?
 -- Grão: itens de compra (fato_compras). Valor = homologado quando existe, senão estimado.
--- Execute com o catálogo do ambiente selecionado: USE CATALOG dev_compras;
+-- Execute com o catálogo do ambiente selecionado: USE CATALOG prd_compras_sdp;
 WITH por_orgao AS (
   SELECT
     d.ano,

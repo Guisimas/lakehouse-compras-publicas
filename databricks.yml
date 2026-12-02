@@ -45,7 +45,7 @@ variables:
     description: >-
       Volume onde a ingestão grava o JSON da API e de onde o pipeline lê. Fica em
       prd_compras.landing, onde está todo o histórico baixado desde o backfill.
-    default: /Volumes/dev_compras/landing/raw
+    default: /Volumes/prd_compras/landing/raw
   warehouse_id:
     description: SQL warehouse do dashboard
     lookup:
