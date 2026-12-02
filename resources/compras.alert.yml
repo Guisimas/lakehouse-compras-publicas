@@ -1,7 +1,8 @@
 # Alerta de qualidade (Databricks SQL), criado pelo bundle. Toda segunda às 20:00, depois do
 # run semanal (que começa às 06:00 e pode levar até ~6 h de ingestão). Dispara quando o último
 # run tem aviso ou falha que não estava no run anterior, ou aviso de atualidade (DQ-16).
-# A consulta é a mesma de sql/alerta_qualidade.sql (o teste tests/unit/test_alerta.py confere).
+# A consulta é a mesma de sql/alerta_qualidade.sql, com o catálogo do pipeline na frente das
+# tabelas (o alerta não tem catálogo padrão); o teste tests/unit/test_alerta.py confere.
 
 resources:
   alerts:
@@ -11,12 +12,12 @@ resources:
       query_text: |
         WITH runs AS (
           SELECT run_id, row_number() OVER (ORDER BY MAX(data_execucao) DESC) AS ordem
-          FROM quality.dq_resultados
+          FROM ${var.catalog_sdp}.quality.dq_resultados
           GROUP BY run_id
         ),
         problemas AS (
           SELECT r.ordem, d.regra, d.entidade, coalesce(d.detalhe, '') AS detalhe
-          FROM quality.dq_resultados d
+          FROM ${var.catalog_sdp}.quality.dq_resultados d
           JOIN runs r ON r.run_id = d.run_id
           WHERE r.ordem <= 2 AND d.status IN ('aviso', 'falha')
         ),

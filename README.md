@@ -134,6 +134,43 @@ O pipeline (`src/pipeline/`, `resources/compras_medalhao.pipeline.yml`):
 Depois do pipeline, a task `qualidade_sdp` grava quarentena, `dq_resultados`, DQ-16/17 e watermark,
 e a task `testes_de_qualidade` (`src/testes/testes.sql`) confere os invariantes com `raise_error`.
 
+### Por que um pipeline declarativo
+
+Na etapa 1, as tasks Python dizem **como** processar: quais janelas ler, em que ordem gravar, como
+fazer o `replaceWhere` e como retomar depois de uma falha. No Lakeflow Spark Declarative Pipelines
+(SDP), cada tabela é declarada pelo **que** deve conter (`CREATE OR REFRESH STREAMING TABLE … AS
+SELECT …`); o pipeline monta o grafo de dependências Bronze → Silver → Gold, executa na ordem
+certa e guarda o estado do processamento. A regra de negócio não muda: o mapeamento das duas leis
+continua em `compras.silver.schemas`, usado pelos dois caminhos.
+
+| Na etapa 1 (tasks Python) | No pipeline declarativo |
+| --- | --- |
+| A Bronze controla à mão quais janelas já carregou; no backfill de novembro de 2026, cada retry relia as janelas pedidas e a task estourou o timeout três vezes | O **Auto Loader** guarda um checkpoint dos arquivos lidos e processa só os novos ou regravados, em qualquer retry ou run seguinte |
+| A Silver lê da Bronze só as linhas do próprio `run_id`; uma falha exige reparar o mesmo run, e não disparar outro | O estado fica no pipeline, não no run: a execução seguinte continua de onde a anterior parou |
+| A versão vencedora de cada registro (PNCP > Legado > CSV, a mais recente) é um `MERGE` escrito à mão | **`AUTO CDC`** com a chave natural e o `SEQUENCE BY` |
+| DQ-13/14/15 rodam em staging antes do `replaceWhere`, com código próprio | **Expectations** `FAIL UPDATE`: divergência na reconciliação impede a publicação da fato |
+| Dimensões e fatos recalculadas por partição, com a lógica de quais meses mudaram | **Materialized views** com atualização incremental quando possível |
+
+O pipeline também entrega, sem código adicional, a linhagem entre as tabelas no Unity Catalog, o
+log de eventos (métricas, resultado de cada expectation e o primeiro erro de cada falha) e o
+compute serverless com Photon gerido pela plataforma.
+
+**O que fica fora do pipeline, de propósito:** a ingestão da API, que tem paginação, retomada da
+última página, fan-out por órgão, modalidade e CNPJ e tratamento de erros passageiros (`HTTP 400`
+e `429`), e por isso continua imperativa; e a task de qualidade pós-pipeline, que grava em tabelas
+que o pipeline não controla (quarentena, `dq_resultados` e watermark).
+
+**Custos da troca:** menos controle fino sobre quais partições reprocessar (uma mudança de regra
+pode exigir *full refresh*); a depuração passa pelo log de eventos do pipeline em vez do log de
+cada task; no Free Edition, um pipeline por vez e nunca junto com outro run
+(`RESOURCE_EXHAUSTED`); e a sintaxe (`STREAMING TABLE`, `AUTO CDC`, expectations) é a do
+Databricks.
+
+**Por que em duas etapas:** a etapa 1 provou as regras de negócio com código controlado e testado
+linha a linha; o pipeline refaz o mesmo resultado com menos código e mais garantias. A
+comparação camada a camada (`sql/comparacao_sdp.sql`) é o que prova que os dois chegam aos mesmos
+números antes de o dashboard trocar de catálogo.
+
 ```bash
 databricks bundle deploy -t dev
 databricks bundle run compras_medalhao_sdp -t dev
@@ -148,16 +185,23 @@ código atual, e a comparação ignora essa coluna.
 
 **Roteiro da troca:**
 
-1. Termina o backfill no job atual: os blocos de junho a outubro de 2026 só com a ingestão
+1. ✅ Termina o backfill no job atual: os blocos de junho a outubro de 2026 só com a ingestão
    (`databricks bundle run compras_backfill -t prod --only planejar,ingestao --params ...`) e o
    último bloco (novembro, com contratos e fornecedores) com o job inteiro, que processa tudo o
    que ficou no landing.
-2. `databricks bundle deploy -t prod`, que cria o pipeline e o job no catálogo `prd_compras_sdp`.
-3. `python scripts/run_sql.py scripts/copiar_qualidade.sql --profile <perfil>` traz o histórico de
-   `dq_resultados`, da quarentena e do watermark.
-4. Um run do `compras-medalhao-sdp`, que processa o landing inteiro, e `sql/comparacao_sdp.sql`
-   (com `prd_compras_sdp`), agora com contratos.
-5. Com a comparação batendo: dashboard e agendamento passam para o catálogo do pipeline.
+2. ✅ `databricks bundle deploy -t prod`, que cria o pipeline e o job no catálogo
+   `prd_compras_sdp`. O pipeline exige o catálogo existente: na primeira vez,
+   `CREATE CATALOG IF NOT EXISTS prd_compras_sdp` antes do deploy e um run só do `planejar`
+   (`"only": ["planejar"]`) para criar os schemas.
+3. ✅ `python scripts/run_sql.py scripts/copiar_qualidade.sql --profile <perfil>` traz o histórico
+   de `dq_resultados`, da quarentena e do watermark.
+4. ⏳ Um run do `compras-medalhao-sdp`, que processa o landing inteiro, e
+   `sql/comparacao_sdp.sql` (com `prd_compras_sdp`), agora com contratos.
+5. Com a comparação batendo: o dashboard passa para o catálogo do pipeline
+   (`dataset_catalog: ${var.catalog_sdp}`).
+6. Remoção da etapa 1: os jobs `compras-semanal` e `compras-backfill`, as tasks Python de
+   Bronze, Silver e Gold e as tabelas `bronze`, `silver`, `gold`, `quality` e `ctl` de
+   `prd_compras`. O Volume `prd_compras.landing`, lido pelo pipeline, é mantido.
 
 ---
 
