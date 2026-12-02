@@ -333,6 +333,18 @@ Para o "antes" medir tabelas sem OPTIMIZE, o backfill roda com `otimizar=false`
 
 Cada consulta roda 3 vezes, e a mediana fica em `quality.benchmark_consultas`.
 
+**Resultado** (prod, 02/12/2026, após o backfill completo; mediana em segundos):
+
+| Consulta | Antes do OPTIMIZE | Depois do OPTIMIZE | Ganho |
+| --- | ---: | ---: | ---: |
+| `q1_gasto_orgao_mes` | 2,49 | 1,47 | 41% |
+| `q2_fornecedores_contratos` | 1,68 | 1,05 | 38% |
+| `q3_itens_mais_comprados` | 3,61 | 2,94 | 18% |
+| `q4_evolucao_mensal` | 1,17 | 0,98 | 17% |
+| `q5_modalidades` | 1,14 | 0,98 | 14% |
+| `q6_economia_disputa` | 1,01 | 0,86 | 15% |
+| `q7_preco_por_item` | 3,01 | 2,27 | 25% |
+
 ---
 
 ## 📏 Métricas
@@ -357,10 +369,13 @@ requisições e 13,7 min por semana. Buscar uma janela por dia levaria ~34 min p
 
 | Métrica | Valor |
 | --- | --- |
-| Linhas por camada e entidade | _a medir_ |
-| Licitações / contratos / fornecedores / itens | _a medir_ |
-| % rejeitados por entidade e regra | _a medir_ |
-| Tempo do pipeline (mediana dos últimos runs) | _a medir_ |
-| Tempo das consultas antes/depois da otimização | _a medir_ |
-| Volume (GB) por camada | _a medir_ |
-| Fornecedores com mudança cadastral (SCD2) | _a medir_ |
+| Linhas na Bronze | licitações 354.995 · itens 5.581.869 · contratos 162.484 · fornecedores 48.447 |
+| Linhas na Silver | licitações 329.110 · itens 2.674.753 · contratos 136.120 · fornecedores 39.102 |
+| Linhas na Gold | `fato_compras` 2.627.175 · `fato_contratos` 136.120 |
+| Quarentena aberta | licitações 24.141 · itens 48.249 · contratos 25 · fornecedores 0 |
+| Licitações / contratos / fornecedores / itens | 308.709 / 136.120 / 109.092 / 2.627.175 |
+| % rejeitados por entidade e regra | licitações 6,78% (DQ-02) e 0,02% (DQ-04); itens 0,03% (DQ-05), 0,002% (DQ-04) e 0,0002% (DQ-03); contratos 0,008% (DQ-03), 0,005% (DQ-04) e 0,004% (DQ-07); fornecedores, órgãos e catálogo 0% |
+| Tempo da ingestão (mediana dos últimos 7 runs) | 4,6 h (blocos mensais do backfill) |
+| Tempo das consultas antes/depois da otimização | de 1,0–3,6 s para 0,9–2,9 s (14% a 41% mais rápidas; ver o benchmark) |
+| Volume (GB) por camada | Bronze 1,236 · Silver 0,458 · Gold 0,121 · quarentena 0,015 |
+| Fornecedores com mudança cadastral (SCD2) | 9.345 |
