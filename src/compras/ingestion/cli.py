@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="compras-ingest", description=__doc__.split("\n")[0])
     parser.add_argument("--destino", choices=("local", "volume"), default="local")
     parser.add_argument("--landing-root", help="Raiz do landing (padrão: Volume do catálogo)")
-    parser.add_argument("--catalog", help="Catálogo do Unity Catalog (padrão: dev_compras)")
+    parser.add_argument("--catalog", help="Catálogo do Unity Catalog (padrão: dev_compras_sdp)")
     parser.add_argument("--run-id", default=None)
     parser.add_argument("-v", "--verbose", action="store_true")
     sub = parser.add_subparsers(dest="comando", required=True)

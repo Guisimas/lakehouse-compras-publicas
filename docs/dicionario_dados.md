@@ -1,7 +1,7 @@
 # Dicionário de dados
 
-O catálogo do ambiente é `dev_compras` ou `prd_compras`. Os schemas são `landing` (Volume
-`raw`), `bronze`, `silver`, `gold`, `quality` e `ctl`. O schema canônico de cada entidade da
+O catálogo do ambiente é `dev_compras_sdp` ou `prd_compras_sdp`. Os schemas são `bronze`,
+`silver`, `gold`, `quality` e `ctl`; o JSON da API fica no Volume `prd_compras.landing.raw`. O schema canônico de cada entidade da
 Silver, com tipos e mapeamento por endpoint, está em `src/compras/silver/schemas.py`, que é a
 fonte da verdade.
 
@@ -82,3 +82,23 @@ Colunas técnicas em toda tabela Silver:
 | `quality.dq_resultados` | Uma linha por regra, entidade, janela e run |
 | `quality.quarentena_<entidade>` | Registros reprovados, com a regra e o motivo |
 | `quality.benchmark_consultas`, `quality.volume_tabelas` | Benchmark de antes e depois e bytes/arquivos por tabela |
+
+## Particularidades do pipeline declarativo
+
+As tabelas acima são mantidas pelo pipeline `compras-medalhao`, com estas particularidades:
+
+| Tabela | Diferença |
+| --- | --- |
+| `bronze.bronze_<entidade>` | Streaming table (Auto Loader). Em vez de uma coluna por campo, o registro fica em `payload` e em `payload_v` (VARIANT); uma página baixada de novo entra outra vez, com `data_ingestao` mais recente |
+| `silver.silver_<entidade>` | Streaming table mantida por `AUTO CDC` (SCD 1), cluster por `ano_mes` |
+| `gold.*` | Materialized views, cluster por `ano_mes` e pelas chaves das fatos |
+
+Tabelas próprias do pipeline:
+
+| Tabela | Conteúdo |
+| --- | --- |
+| `silver._avaliado_<entidade>` | Todo registro avaliado, com as regras violadas (`_violacoes`, vazio = válido) e o `payload` dos reprovados |
+| `silver._checagem_origem_<entidade>` | DQ-01 do último run por endpoint; `falhou` interrompe a atualização |
+| `quality._rejeitadas_fato_compras` | Itens fora da `fato_compras` (DQ-10/11), de onde segue a quarentena `silver->gold` |
+| `quality._checagem_fato_compras`, `quality._checagem_fato_contratos` | Reconciliação Silver ↔ Gold por `ano_mes` (DQ-13/14/15, expectations `FAIL UPDATE`) |
+| `quality.chaves_conhecidas` | Campos de cada entidade já vistos na fonte (SCHEMA-NOVA-COLUNA) |

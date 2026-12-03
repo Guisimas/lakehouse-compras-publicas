@@ -36,6 +36,50 @@ class Fonte:
         return nome.lower() in self._cols
 
 
+# Colunas de controle da Bronze do pipeline declarativo. O resto do registro está em
+# ``payload_v`` (VARIANT).
+COLUNAS_CONTROLE = (
+    "data_ingestao",
+    "arquivo_origem",
+    "fonte_dados",
+    "data_referencia",
+    "tipo_janela",
+    "run_id",
+    "run_id_ingestao",
+    "baixado_em",
+    "endpoint",
+    "fanout",
+    "sistema_origem",
+    "regime_legal_origem",
+    "hash_registro",
+    "payload",
+)
+
+
+class FonteVariante(Fonte):
+    """Fonte do pipeline declarativo: campos lidos do ``payload_v`` (VARIANT) como texto.
+
+    As colunas de controle (``data_referencia``…) são lidas direto. Mesmas regras da
+    ``Fonte``: vazio vira null e, com vários candidatos, vence o primeiro preenchido. Um campo
+    ausente no registro também vira null, então todo campo "existe" (``tem``).
+    """
+
+    def __init__(self, controle: tuple[str, ...] = COLUNAS_CONTROLE):
+        self._controle = {c.lower(): c for c in controle}
+
+    def campo(self, nome: str) -> Column:
+        if nome.lower() in self._controle:
+            return F.col(self._controle[nome.lower()]).cast("string")
+        return F.expr(f"try_variant_get(payload_v, '$.{nome}', 'string')")
+
+    def c(self, *nomes: str) -> Column:
+        texto = [F.when(F.trim(e) != "", e) for e in (self.campo(n) for n in nomes)]
+        return texto[0] if len(texto) == 1 else F.coalesce(*texto)
+
+    def tem(self, nome: str) -> bool:
+        return True
+
+
 Expr = str | tuple[str, ...] | Callable[[Fonte], Column]
 
 
