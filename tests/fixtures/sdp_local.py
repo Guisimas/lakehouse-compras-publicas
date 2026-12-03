@@ -150,7 +150,10 @@ class PipelineLocal:
 
     def _bronze(self) -> None:
         sql = (PIPELINE / "bronze" / "01-landing.sql").read_text(encoding="utf-8")
-        sql = sql.replace("current_timestamp()", f"TIMESTAMP'{self.agora.isoformat(sep=' ')}'")
+        # O mesmo literal SQL na gravação e na busca: F.lit(datetime) seria convertido pelo fuso
+        # do processo Python, e o TIMESTAMP'…' pelo fuso da sessão Spark (no CI, UTC × BRT).
+        agora = f"TIMESTAMP'{self.agora.isoformat(sep=' ')}'"
+        sql = sql.replace("current_timestamp()", agora)
         for stmt in dividir(sql):
             m = _CABECALHO.match(stmt)
             ref = m.group(3)
@@ -168,7 +171,7 @@ class PipelineLocal:
             novos = self.spark.sql(consulta)
             self._publicar(novos, ref, "append")
             self.novos[entidade] = self.spark.table(nome).where(
-                F.col("data_ingestao") == F.lit(self.agora)
+                F.col("data_ingestao") == F.expr(agora)
             )
 
     # -------------------------------------------------------------- Silver (PySpark)
