@@ -303,7 +303,7 @@ src/pipeline/   pipeline declarativo (Lakeflow): bronze/, silver/, gold/
 src/testes/     testes de qualidade da Silver e da Gold (task SQL do job)
 resources/      job, pipeline, benchmark, dashboard e alerta (Asset Bundle)
 sql/            métricas deste README, alerta de qualidade, rastreabilidade
-docs/           arquitetura/ (diagramas de antes e depois, print do job e grafo do pipeline)
+docs/           dicionário de dados e arquitetura/ (diagramas de antes e depois, print do job e grafo do pipeline)
 scripts/        ingestão local (alternativa de emergência) e run_sql.py
 tests/          unit (sem Spark) e spark (Delta local), com fixtures versionadas
 .github/        CI (lint, testes, build) e deploy (dev no merge, prod na tag)
@@ -448,15 +448,15 @@ https://github.com/user-attachments/assets/07ec1399-18fa-48fa-925b-898893b73357
 
 **Economia na disputa**
 
-https://github.com/user-attachments/assets/84264192-261c-4daf-aa97-252d4727b4fc
+https://github.com/user-attachments/assets/523d82bb-e80a-4efb-b722-a9e8416bdeae
 
 **Preço por item**
 
-https://github.com/user-attachments/assets/54bdd04d-36c4-467c-8270-ff34686358b6
+https://github.com/user-attachments/assets/84264192-261c-4daf-aa97-252d4727b4fc
 
 **Qualidade**
 
-https://github.com/user-attachments/assets/523d82bb-e80a-4efb-b722-a9e8416bdeae
+https://github.com/user-attachments/assets/54bdd04d-36c4-467c-8270-ff34686358b6
 
 **Benchmark:** medição padronizada de desempenho, feita sempre do mesmo jeito para que
 resultados de momentos diferentes possam ser comparados. O job `compras-benchmark` roda as 7
