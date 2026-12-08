@@ -1,0 +1,399 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Pipeline de dados · Lakehouse de Compras Públicas Federais",
+    "output": "docs/arquitetura/pipeline-dataflow.html",
+    "locale": "pt-BR",
+    "quality_profile": "showcase"
+  },
+  "layout": {
+    "mode": "grid",
+    "cols": 7,
+    "cellW": 112,
+    "cellH": 56,
+    "gapX": 80,
+    "gapY": 80,
+    "origin": [
+      40,
+      120
+    ]
+  },
+  "components": [
+    {
+      "id": "g-compras",
+      "type": "external",
+      "label": "Compras.gov.br",
+      "sublabel": "API de Dados Abertos",
+      "icon": "external",
+      "size": [
+        144,
+        52
+      ],
+      "pos": [
+        40,
+        149
+      ],
+      "explanation": "API de Dados Abertos do Compras.gov.br (dadosabertos.compras.gov.br), JSON paginado, um endpoint por módulo: PNCP da Lei 14.133 (contratações e itens), Legado da Lei 8.666 (licitações, compras sem licitação e itens), contratos (uma chamada por órgão federal, 365 dias), fornecedores (uma chamada por CNPJ) e os cadastros de UASG, órgãos, CATMAT e CATSER (carga completa)."
+    },
+    {
+      "id": "g-pncp",
+      "type": "external",
+      "label": "API do PNCP",
+      "sublabel": "código do catálogo",
+      "icon": "external",
+      "size": [
+        144,
+        52
+      ],
+      "pos": [
+        40,
+        213
+      ],
+      "explanation": "API do próprio PNCP (pncp.gov.br/api/pncp), uma chamada por compra, para buscar o código do catálogo que os itens do PNCP deixaram de trazer em mai/2026."
+    },
+    {
+      "id": "g-csv",
+      "type": "external",
+      "label": "CSVs do portal",
+      "sublabel": "carga histórica",
+      "icon": "person",
+      "size": [
+        144,
+        52
+      ],
+      "pos": [
+        40,
+        277
+      ],
+      "explanation": "Arquivos CSV históricos do portal de dados abertos, usados no backfill com a menor prioridade (PNCP 0 > Legado 1 > CSV 2)."
+    },
+    {
+      "id": "landing",
+      "type": "cloud",
+      "label": "Landing",
+      "sublabel": "Volume · JSON",
+      "icon": "cloud",
+      "explanation": "Volume prd_compras.landing.raw com o JSON da API como veio, por entidade e janela (data_referencia), com marcadores _SUCCESS, retomada da última página e watermark. É todo o histórico desde o backfill; dev lê o landing de prod.",
+      "pos": [
+        264,
+        191
+      ],
+      "size": [
+        132,
+        96
+      ]
+    },
+    {
+      "id": "bronze",
+      "type": "database",
+      "label": "Bronze",
+      "sublabel": "Auto Loader",
+      "icon": "database",
+      "explanation": "Seis streaming tables (licitações, itens, contratos, fornecedores, órgãos e catálogo) carregadas pelo Auto Loader só com os arquivos novos: payload em texto e em VARIANT, mais as colunas de controle (arquivo_origem, run_id, endpoint, regime legal e hash).",
+      "pos": [
+        486,
+        202
+      ],
+      "size": [
+        120,
+        74
+      ]
+    },
+    {
+      "id": "silver",
+      "type": "database",
+      "label": "Silver",
+      "sublabel": "AUTO CDC",
+      "icon": "database",
+      "explanation": "Pipeline compras_medalhao (Lakeflow SDP, serverless). Junta as duas leis num schema único, padroniza números, datas, UASG e CNPJ/CPF e escolhe a versão vencedora de cada registro por AUTO CDC com prioridade PNCP > Legado > CSV. Nada é apagado: a exclusão fica em excluido.",
+      "pos": [
+        678,
+        202
+      ],
+      "size": [
+        120,
+        74
+      ]
+    },
+    {
+      "id": "gold",
+      "type": "database",
+      "label": "Gold",
+      "sublabel": "star schema",
+      "icon": "database",
+      "explanation": "Materialized views: dim_data, dim_modalidade, dim_orgao, dim_item, dim_fornecedor (SCD 2), fato_compras e fato_contratos. Toda dimensão tem o membro desconhecido sk = -1.",
+      "pos": [
+        870,
+        202
+      ],
+      "size": [
+        120,
+        74
+      ]
+    },
+    {
+      "id": "dq01",
+      "type": "security",
+      "label": "DQ-01",
+      "sublabel": "para o pipeline",
+      "icon": "security",
+      "explanation": "Confere se os campos de origem de cada endpoint vieram preenchidos; se não, o pipeline é interrompido.",
+      "pos": [
+        486,
+        326
+      ]
+    },
+    {
+      "id": "quarentena",
+      "type": "security",
+      "label": "Quarentena",
+      "sublabel": "DQ-02 a DQ-08",
+      "icon": "security",
+      "explanation": "Depois do pipeline, a task qualidade grava em quarentena_* os registros reprovados nas regras de quarentena (DQ-02 a DQ-08, DQ-10 e DQ-11), com regra e motivo. O resultado de cada regra vai para o dq_resultados com status quarentena, que o alerta não considera.",
+      "pos": [
+        678,
+        326
+      ]
+    },
+    {
+      "id": "reconciliacao",
+      "type": "security",
+      "label": "Reconciliação",
+      "sublabel": "DQ-13 a DQ-15",
+      "icon": "security",
+      "explanation": "Expectations FAIL UPDATE em quality._checagem_fato_*: nenhuma sk nula, soma da Gold = Silver − rejeitadas e linhas da Silver = Gold + rejeitadas. A fato só é recalculada depois delas.",
+      "pos": [
+        870,
+        326
+      ]
+    },
+    {
+      "id": "dq",
+      "type": "database",
+      "label": "dq_resultados",
+      "sublabel": "avisos e falhas",
+      "icon": "database",
+      "pos": [
+        870,
+        450
+      ],
+      "explanation": "Tabela quality.dq_resultados, gravada pela task qualidade depois do pipeline, com o resultado de cada regra: as de quarentena (status quarentena), as críticas DQ-01, DQ-09 e DQ-13/14/15 (falha) e os avisos DQ-12, DQ-16 (atualidade), DQ-17 (volume) e DQ-18 (rejeitados acima de 2%)."
+    },
+    {
+      "id": "consultas",
+      "type": "frontend",
+      "label": "Consultas",
+      "sublabel": "q1 a q7 · SQL",
+      "icon": "frontend",
+      "pos": [
+        1060,
+        200
+      ],
+      "explanation": "Consultas de negócio em src/compras/consultas: gasto por órgão e mês, fornecedores, itens, evolução mensal, modalidades, economia na disputa e preço por item."
+    },
+    {
+      "id": "dashboard",
+      "type": "frontend",
+      "label": "Dashboard",
+      "sublabel": "AI/BI Lakeview",
+      "icon": "frontend",
+      "pos": [
+        1060,
+        112
+      ],
+      "explanation": "Dashboard compras.lvdash.json: gastos, economia, preço por material, fornecedores e as páginas de qualidade e ingestão."
+    },
+    {
+      "id": "alerta",
+      "type": "frontend",
+      "label": "Alerta",
+      "sublabel": "qualidade",
+      "icon": "person",
+      "pos": [
+        1060,
+        290
+      ],
+      "explanation": "Alerta SQL (compras.alert.yml, pausado): lê só o quality.dq_resultados e dispara com avisos ou falhas que não estavam no run anterior, ou com o aviso de atualidade (DQ-16). Não olha a quarentena."
+    },
+    {
+      "id": "lakeflow",
+      "type": "cloud",
+      "label": "Lakeflow Jobs",
+      "sublabel": "Orquestração",
+      "pos": [
+        258,
+        600
+      ],
+      "size": [
+        732,
+        56
+      ],
+      "explanation": "Job compras_medalhao_sdp, sob demanda e uma execução por vez: planejar → ingestao (baixa da API para o landing) → medalhao (pipeline compras_medalhao) → qualidade → testes_de_qualidade → otimizar. A carga histórica é o mesmo job com modo=historico."
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Fontes de dados",
+      "wraps": [
+        "g-compras",
+        "g-pncp",
+        "g-csv"
+      ],
+      "pad": 16
+    },
+    {
+      "kind": "region",
+      "label": "Camada de ingestão",
+      "wraps": [
+        "landing"
+      ],
+      "pad": 16
+    },
+    {
+      "kind": "region",
+      "label": "Databricks Data Lakehouse",
+      "wraps": [
+        "bronze",
+        "silver",
+        "gold",
+        "dq01",
+        "quarentena",
+        "reconciliacao",
+        "dq",
+        "consultas",
+        "dashboard",
+        "alerta"
+      ],
+      "pad": 44
+    },
+    {
+      "kind": "region",
+      "label": "Consumo",
+      "wraps": [
+        "consultas",
+        "dashboard",
+        "alerta"
+      ],
+      "pad": 16
+    }
+  ],
+  "connections": [
+    {
+      "id": "s-compras",
+      "from": "g-compras",
+      "to": "landing",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "s-pncp",
+      "from": "g-pncp",
+      "to": "landing",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "s-csv",
+      "from": "g-csv",
+      "to": "landing",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "f-bronze",
+      "from": "landing",
+      "to": "bronze",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-silver",
+      "from": "bronze",
+      "to": "silver",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-gold",
+      "from": "silver",
+      "to": "gold",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-dq01",
+      "from": "bronze",
+      "to": "dq01"
+    },
+    {
+      "id": "f-quarentena",
+      "from": "silver",
+      "to": "quarentena"
+    },
+    {
+      "id": "f-reconciliacao",
+      "from": "gold",
+      "to": "reconciliacao"
+    },
+    {
+      "id": "f-dq-dq01",
+      "from": "dq01",
+      "to": "dq"
+    },
+    {
+      "id": "f-dq-quarentena",
+      "from": "quarentena",
+      "to": "dq"
+    },
+    {
+      "id": "f-dq-reconciliacao",
+      "from": "reconciliacao",
+      "to": "dq"
+    },
+    {
+      "id": "f-consultas",
+      "from": "gold",
+      "to": "consultas"
+    },
+    {
+      "id": "f-dashboard",
+      "from": "gold",
+      "to": "dashboard"
+    },
+    {
+      "id": "f-alerta",
+      "from": "dq",
+      "to": "alerta",
+      "variant": "dashed",
+      "label": "AVISOS E FALHAS NOVOS"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Job compras_medalhao_sdp",
+      "items": [
+        "Sob demanda: planejar → ingestão → pipeline medalhão",
+        "Depois do medalhão: qualidade → testes de qualidade → otimizar",
+        "Carga histórica: o mesmo job com modo=historico"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Regras que a Silver garante",
+      "items": [
+        "Schema único 14.133/8.666; PNCP vence o Legado e o CSV",
+        "AUTO CDC por chave; nada é apagado (excluido)",
+        "CNPJ só dígitos, CPF mascarado, UASG com 6 dígitos"
+      ]
+    },
+    {
+      "dot": "orange",
+      "title": "Gold e publicação",
+      "items": [
+        "dim_fornecedor SCD 2; referência ausente vira sk = -1",
+        "A fato só é recalculada se DQ-13/14/15 passarem",
+        "Nunca some fato_compras com fato_contratos"
+      ]
+    }
+  ]
+}

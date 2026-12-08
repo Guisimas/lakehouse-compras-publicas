@@ -1,9 +1,10 @@
 # 🏛️ Lakehouse de Compras Públicas Federais
 
-**Dados abertos do governo, do JSON bruto ao star schema confiável, toda semana, sem intervenção.**
+**Dados abertos do governo, do JSON bruto ao star schema confiável.**
 
-> **Stack:** Python 3.12 · PySpark · Lakeflow Spark Declarative Pipelines · Delta Lake ·
-> Databricks Free Edition (serverless) · Unity Catalog · Asset Bundles · GitHub Actions
+> **Stack:** Python 3.12 · PySpark · SQL · Lakeflow Spark Declarative Pipelines (Auto Loader,
+> `AUTO CDC`, materialized views, expectations) · Lakeflow Jobs · Delta Lake (VARIANT, clustering
+> líquido) · Unity Catalog (Volumes) · Databricks SQL (dashboard AI/BI e alerta) S· Asset Bundles · GitHub Actions · uv · ruff · pytest
 > **Fonte:** [API de Dados Abertos do Compras.gov.br](https://dadosabertos.compras.gov.br/swagger-ui/index.html)
 > (Lei 14.133 via PNCP e Lei 8.666 via Legado), mais a [API do PNCP](https://pncp.gov.br/api/pncp/swagger-ui/index.html)
 > para o código do catálogo dos itens
@@ -75,141 +76,215 @@ responde perguntas como:
 
 ## 🏗️ Arquitetura
 
-![Arquitetura do Lakehouse de Compras Públicas Federais](docs/arquitetura.svg)
+O projeto foi feito em duas etapas: **(1)** o pipeline completo com tasks Python, que provou as
+regras de negócio e fez a carga histórica; **(2)** a migração da Bronze, da Silver e da Gold para
+um pipeline declarativo do Databricks, sem mudar os resultados. As duas rodaram lado a lado sobre
+o mesmo landing até a comparação bater; a etapa 1 foi removida em 02/12/2026 (versão `v0.2.0`).
 
-O job `compras-medalhao-sdp` roda as tasks
-`planejar → ingestao → medalhao → qualidade → testes_de_qualidade → otimizar`. Ele está sem
-agendamento e roda sob demanda (`databricks bundle run compras_medalhao_sdp -t prod`):
+Esta seção mostra primeiro a arquitetura de antes, depois a atual e, em seguida, por que a troca
+foi feita, o que se ganhou, o que se perdeu e como ela foi validada.
 
-1. **planejar** calcula as janelas: os dias desde o último run até ontem e, para cada um deles,
-   os mesmos dias 14, 30, 60 e 90 dias antes. A fonte publica os itens com cerca de duas
-   semanas de atraso e o resultado do pregão com semanas ou meses; por isso essas janelas
-   antigas são baixadas de novo, mesmo já tendo sido baixadas (vazias ou incompletas).
-2. **ingestao** baixa da API para o landing. Contratos usam uma varredura de 365 dias por órgão
-   federal; órgãos e catálogo são recarregados por inteiro. Os itens do PNCP chegam sem o código
-   do catálogo, que é buscado na API do PNCP, uma chamada por compra.
-3. **medalhao** atualiza o pipeline declarativo `compras-medalhao` (Lakeflow): o Auto Loader
-   leva para a Bronze só os arquivos novos ou regravados do landing, a Silver escolhe a versão
-   vencedora de cada registro por `AUTO CDC` e a Gold recalcula dimensões e fatos, publicadas só
-   se a reconciliação (DQ-13/14/15) passar.
-4. **qualidade** grava a quarentena, `dq_resultados`, as regras de atualidade e volume e o
-   watermark; **testes_de_qualidade** confere os invariantes da Silver e da Gold; **otimizar**
-   faz OPTIMIZE e VACUUM das tabelas gravadas fora do pipeline.
+### Antes: tasks Python (etapa 1)
 
-### Modelo Gold
+![Arquitetura antes da migração: fontes de dados → ingestão local (compras-ingest) → landing → Bronze → Silver → Gold em tasks Python → dashboard, consultas e alerta, orquestrado pelo Lakeflow Jobs](docs/arquitetura/etapa1-tasks-python.png)
 
-| Tabela | Grão | Observações |
+O pipeline da imagem é lido da esquerda para a direita, em seis etapas, todas orquestradas pelo
+**Lakeflow Jobs**:
+
+1. **Fontes de dados.** A **API de Dados Abertos do Compras.gov.br**, um endpoint por módulo: PNCP
+   (Lei 14.133), Legado (Lei 8.666), contratos, fornecedores e os cadastros de UASG, CATMAT e
+   CATSER. Ao lado, a **API do PNCP**, que devolve o código do catálogo dos itens do PNCP, e os
+   **CSVs do portal**, para a carga histórica.
+2. **Camada de ingestão · compras-ingest.** O Free Edition limita a saída do workspace para a
+   internet, então a ingestão rodava fora do Databricks: o `scripts/ingestao_semanal.ps1`, agendado
+   no Windows para segunda às 7h, chamava `compras-ingest`, que baixava a API com paginação, retry e
+   watermark, gravava o JSON no Volume do landing e, se tudo desse certo, **disparava o job**.
+3. **Landing e Bronze · Raw + Controle.** O landing ficava no mesmo catálogo das tabelas
+   (`dev_compras` ou `prd_compras`). A task `bronze` gravava uma tabela por entidade, com uma coluna
+   string por campo da fonte e o `run_id`. O **Controle** (`chaves_carregadas`) dizia quais janelas
+   já estavam carregadas, e cada uma era regravada por `replaceWhere` em `data_referencia` e
+   `endpoint`.
+4. **Silver · Cleaned + Quarentena.** A task `silver` lia só a Bronze do próprio `run_id`, juntava
+   as duas leis num schema único, deduplicava e fazia `MERGE` por chave. Os registros reprovados
+   iam para a **Quarentena** dentro da própria task.
+5. **Gold · Enriched + Reconciliação.** A task `gold` montava as dimensões (`dim_fornecedor` SCD 2)
+   e as fatos em PySpark, numa staging `_stg_*`. A **Reconciliação** (DQ-13/14/15) era conferida em
+   código antes da publicação por `replaceWhere` nas partições `ano_mes` afetadas.
+6. **Consumo.** O **Dashboard** AI/BI e as **Consultas** q1 a q7 leem a Gold. O **Alerta** lê só o
+   `dq_resultados` e dispara com avisos e falhas novos; a quarentena não entra nele.
+
+**Lakeflow Jobs · orquestração.** O `compras-semanal` (toda segunda às 06:00, pausado quando a
+ingestão rodava fora) e o `compras-backfill` (carga histórica em blocos) rodavam as mesmas tasks
+Python do wheel `compras`, com 2 retries cada; o `run_id` do job ligava a Bronze, a Silver e a Gold:
+
+```
+planejar → ingestao → bronze → silver → gold → qualidade → otimizar
+```
+
+### Depois: pipeline declarativo (etapa 2, a atual)
+
+![Arquitetura atual: fontes de dados → landing → Bronze → Silver → Gold no pipeline declarativo → dashboard, consultas e alerta, orquestrado pelo Lakeflow Jobs](docs/arquitetura/etapa2-pipeline-sdp.png)
+
+O pipeline da imagem também é lido da esquerda para a direita, em seis etapas, todas orquestradas
+pelo **Lakeflow Jobs**:
+
+1. **Fontes de dados.** As mesmas da etapa 1: a **API de Dados Abertos do Compras.gov.br**, a
+   **API do PNCP** e os **CSVs do portal**.
+2. **Camada de ingestão · Landing.** A ingestão passou para dentro do job: a task `ingestao` roda o
+   mesmo `compras.ingestion` e grava o JSON no Volume `prd_compras.landing.raw`, que guarda todo o
+   histórico desde o backfill. O landing saiu do catálogo das tabelas; o dev lê o landing de prod e
+   não baixa nada.
+3. **Bronze · Raw + DQ-01.** O **Auto Loader** leva para seis streaming tables só os arquivos novos
+   ou regravados do landing, com `payload` e `payload_v` (VARIANT). O **DQ-01** confere os campos
+   de origem de cada endpoint e interrompe o pipeline se faltarem.
+4. **Silver · Cleaned + Quarentena.** O mesmo mapeamento 8.666 × 14.133, gerado de
+   `compras.silver.schemas`, e a versão vencedora de cada registro por **`AUTO CDC`**
+   (PNCP > Legado > CSV, a mais recente). Depois do pipeline, a task `qualidade` grava na
+   **Quarentena** os registros reprovados (DQ-02 a DQ-08, DQ-10 e DQ-11).
+5. **Gold · Enriched + Reconciliação.** Dimensões, `dim_fornecedor` SCD 2 e fatos em
+   **materialized views**. A **Reconciliação** (DQ-13/14/15) virou expectation `FAIL UPDATE` em
+   `quality._checagem_fato_*`: divergência = nada publicado.
+6. **Consumo.** O **Dashboard** AI/BI e as **Consultas** q1 a q7 leem a Gold. O **Alerta** lê só o
+   `dq_resultados` e dispara com avisos e falhas novos; a quarentena não entra nele.
+
+**Lakeflow Jobs · orquestração.** Um job só, o `compras-medalhao-sdp`, sem agendamento: roda sob
+demanda (`databricks bundle run compras_medalhao_sdp -t prod`), e a carga histórica é o mesmo job
+com `modo=historico`:
+
+```
+planejar → ingestao → medalhao → qualidade → testes_de_qualidade → otimizar
+```
+
+![Job compras-medalhao-sdp com as 6 tasks concluídas, na tela Runs do Lakeflow Jobs](docs/arquitetura/job-compras-medalhao-sdp.png)
+
+![Grafo do pipeline compras-medalhao: landing → Bronze → checagem de origem (_avaliado_*) → Silver → dimensões e fatos da Gold, com a quarentena da fato_compras](docs/arquitetura/grafo_pipeline_compras_publicas.png)
+
+### Silver
+
+| Tabela | Linhas | O que resolve |
 | --- | --- | --- |
-| `fato_compras` | 1 item de 1 licitação ou compra direta | quantidade, valor unitário e total (homologado ou estimado), partição `ano_mes` |
-| `fato_contratos` | 1 contrato | valor global, parcelas, acumulado, prazo; **nunca somar com `fato_compras`** |
-| `dim_fornecedor` | CNPJ / CPF mascarado | **SCD tipo 2** (razão social, porte, UF, município, situação) |
-| `dim_orgao` | UASG | SCD tipo 1, com órgão e órgão superior |
-| `dim_item` | CATMAT/CATSER | SCD tipo 1 |
-| `dim_modalidade` | regime:código | regimes 8.666 e 14.133 |
-| `dim_data` | dia | gerada, de 2010 a 2035 |
+| `silver_itens_compra` | 2.674.753 | Itens das duas leis num schema único; o código do catálogo que o PNCP deixou de trazer (mai/2026) vem da API do PNCP; unitário ou total completado pelo outro; números em JSON, científico (`4.96E10`) e BR (`1.234,56`) |
+| `silver_catalogo` | 349.790 | CATMAT e CATSER na versão mais recente, com grupo, classe e PDM |
+| `silver_licitacoes` | 329.110 | Licitações e compras diretas da 14.133 (PNCP) e da 8.666 (Legado), com a mesma compra baixada várias vezes resolvida por `AUTO CDC` (PNCP > Legado > CSV, a mais recente); datas em 5 formatos |
+| `silver_contratos` | 136.120 | Vigência, valores, órgão, fornecedor e compra de origem; UASG com 6 dígitos |
+| `silver_fornecedores` | 39.102 | CNPJ só dígitos, CPF mascarado (`***.ddd.ddd-**`), estrangeiro com os dígitos trocados por `#` |
+| `silver_orgaos` | 22.259 | UASG sem zeros à esquerda e sem os dados do órgão, completada pelo endpoint de órgãos |
 
-Toda dimensão tem um membro desconhecido (`sk = -1`). Toda linha da Gold é rastreável até o
-arquivo de origem por `arquivo_origem` e `run_id` (`sql/rastreabilidade.sql`).
+Vazio vira nulo em todas as tabelas, e nada é apagado: a exclusão na fonte fica em `excluido`.
 
----
+### Gold
 
-## 🔀 Do job Python ao pipeline declarativo
+| Tabela | Grão | Linhas | Observações |
+| --- | --- | --- | --- |
+| `fato_compras` | 1 item de 1 licitação ou compra direta | 2.627.175 | Quantidade, valor unitário e total (homologado ou estimado, `valor_eh_estimado`), partição `ano_mes` da publicação |
+| `fato_contratos` | 1 contrato | 136.120 | Valor global, parcelas, acumulado e prazo; **nunca somar com `fato_compras`** |
+| `dim_fornecedor` | versão do cadastro do fornecedor | 133.467 | **SCD tipo 2** (razão social, porte, UF, município, situação); fornecedor visto antes do cadastro entra como `inferido` |
+| `dim_item` | CATMAT/CATSER | 349.791 | SCD tipo 1, com grupo, classe e PDM |
+| `dim_orgao` | UASG | 22.260 | SCD tipo 1, com órgão e órgão superior |
+| `dim_data` | dia | 9.497 | Gerada, de 2010 a 2035 |
+| `dim_modalidade` | regime:código | 30 | Regimes 8.666 e 14.133; Dispensa, Inexigibilidade e Inaplicabilidade são `sem_licitacao` |
 
-O projeto foi feito em duas etapas: **(1)** o pipeline completo com tasks Python e o backfill;
-**(2)** a migração para as ferramentas nativas do Databricks, sem mudar os resultados. As duas
-rodaram lado a lado até a comparação bater; hoje só a etapa 2 está em produção:
+Números do backfill completo em prod (02/12/2026). Toda dimensão tem um membro desconhecido
+(`sk = -1`), contado nas linhas acima. Toda linha da Gold é rastreável até o arquivo de origem por
+`arquivo_origem` e `run_id` (`sql/rastreabilidade.sql`).
 
-| | Etapa 1 (removida) | Etapa 2 (em produção) |
+### Lado a lado
+
+| | Antes (tasks Python) | Depois (pipeline declarativo) |
 | --- | --- | --- |
-| Job | `compras-semanal` / `compras-backfill` | `compras-medalhao-sdp` |
-| Bronze → Gold | tasks Python (`compras-task bronze/silver/gold`) | pipeline `compras-medalhao` (Lakeflow Spark Declarative Pipelines) |
-| Catálogo | `prd_compras` | `${var.catalog_sdp}` (`dev_compras_sdp` / `prd_compras_sdp`) |
-| Landing | `prd_compras.landing` | o mesmo Volume (`${var.landing_sdp}`), mantido com todo o histórico |
+| Jobs | `compras-semanal` (segunda 06:00) e `compras-backfill` | `compras-medalhao-sdp` (sob demanda; carga histórica com `modo=historico`) |
+| Bronze → Gold | tasks `bronze`, `silver` e `gold` em PySpark | pipeline `compras-medalhao` (Lakeflow Spark Declarative Pipelines), serverless com Photon |
+| Bronze | uma coluna string por campo da fonte; janelas carregadas controladas à mão | Auto Loader com checkpoint; `payload` + `payload_v` (VARIANT) |
+| Silver | dedup + `MERGE` escrito à mão, ligado ao `run_id` do job | `AUTO CDC` por chave natural e `SEQUENCE BY` |
+| Gold | fato em staging `_stg_*`, reconciliação em código, `replaceWhere` por `ano_mes` | materialized views; reconciliação como expectations `FAIL UPDATE` |
+| Otimização | OPTIMIZE + Z-ORDER + VACUUM em todas as camadas | Bronze, Silver e Gold mantidas pelo pipeline (clustering líquido); OPTIMIZE só nas tabelas fora dele |
+| Catálogos | `dev_compras` / `prd_compras`, landing e tabelas juntos | `dev_compras_sdp` / `prd_compras_sdp`; landing em `prd_compras.landing` |
+| Bronze → Gold sobre o landing de jun a nov/2026 | ~4h45 (Bronze 4h36, Silver 4 min, Gold 2 min) | **32 min** |
 
-O pipeline (`src/pipeline/`, `resources/compras_medalhao.pipeline.yml`):
+### Por que trocar
 
-- **Bronze** (SQL): Auto Loader lê as páginas novas ou regravadas do landing; um registro por
-  linha, com `payload` e `payload_v` (VARIANT);
-- **Silver** (PySpark + SQL): o mesmo mapeamento 8.666 × 14.133 e as mesmas regras DQ-01 a DQ-08,
-  geradas de `compras.silver.schemas`; a versão vencedora de cada registro por `AUTO CDC`;
-- **Gold** (SQL): dimensões, `dim_fornecedor` SCD 2 e fatos, com DQ-13/14/15 como expectations
-  `FAIL UPDATE` antes das fatos: divergência = nada publicado.
+Na etapa 1, as tasks diziam **como** processar: quais janelas ler, em que ordem gravar, como
+fazer o `replaceWhere` e como retomar depois de uma falha. Esse código de controle crescia a cada
+caso novo e falhou justamente no caso mais pesado, o último bloco do backfill (novembro de 2026):
 
-Depois do pipeline, a task `qualidade_sdp` grava quarentena, `dq_resultados`, DQ-16/17 e watermark,
-e a task `testes_de_qualidade` (`src/testes/testes.sql`) confere os invariantes com `raise_error`.
+- a Bronze relia todas as janelas pedidas a cada retry; só a janela de fornecedores de 30/11
+  tinha ~30 mil arquivos, e a task estourou o timeout de 1h30 três vezes seguidas;
+- como a Silver só lia a Bronze do próprio `run_id`, não bastava disparar outro run: foi preciso
+  corrigir o código, publicar e reparar o mesmo run;
+- o reparo rodou a task `otimizar` com os parâmetros padrão do job, e não com os do run original.
 
-### Por que um pipeline declarativo
+No Lakeflow Spark Declarative Pipelines (SDP), cada tabela é declarada pelo **que** deve conter
+(`CREATE OR REFRESH STREAMING TABLE … AS SELECT …`); o pipeline monta o grafo Bronze → Silver →
+Gold, executa na ordem certa e guarda o estado do processamento. A regra de negócio não muda: o
+mapeamento das duas leis continua em `compras.silver.schemas`.
 
-Na etapa 1, as tasks Python dizem **como** processar: quais janelas ler, em que ordem gravar, como
-fazer o `replaceWhere` e como retomar depois de uma falha. No Lakeflow Spark Declarative Pipelines
-(SDP), cada tabela é declarada pelo **que** deve conter (`CREATE OR REFRESH STREAMING TABLE … AS
-SELECT …`); o pipeline monta o grafo de dependências Bronze → Silver → Gold, executa na ordem
-certa e guarda o estado do processamento. A regra de negócio não muda: o mapeamento das duas leis
-continua em `compras.silver.schemas`, usado pelos dois caminhos.
+### Ganhos
 
 | Na etapa 1 (tasks Python) | No pipeline declarativo |
 | --- | --- |
-| A Bronze controla à mão quais janelas já carregou; no backfill de novembro de 2026, cada retry relia as janelas pedidas e a task estourou o timeout três vezes | O **Auto Loader** guarda um checkpoint dos arquivos lidos e processa só os novos ou regravados, em qualquer retry ou run seguinte |
-| A Silver lê da Bronze só as linhas do próprio `run_id`; uma falha exige reparar o mesmo run, e não disparar outro | O estado fica no pipeline, não no run: a execução seguinte continua de onde a anterior parou |
-| A versão vencedora de cada registro (PNCP > Legado > CSV, a mais recente) é um `MERGE` escrito à mão | **`AUTO CDC`** com a chave natural e o `SEQUENCE BY` |
-| DQ-13/14/15 rodam em staging antes do `replaceWhere`, com código próprio | **Expectations** `FAIL UPDATE`: divergência na reconciliação impede a publicação da fato |
+| A Bronze controlava à mão quais janelas já carregou, e um retry relia tudo o que foi pedido | O **Auto Loader** guarda um checkpoint dos arquivos lidos e processa só os novos ou regravados, em qualquer retry ou run seguinte |
+| Uma falha exigia reparar o mesmo run, porque a Silver dependia do `run_id` | O estado fica no pipeline, não no run: a execução seguinte continua de onde a anterior parou |
+| A versão vencedora de cada registro (PNCP > Legado > CSV, a mais recente) era um `MERGE` escrito à mão | **`AUTO CDC`** com a chave natural e o `SEQUENCE BY` |
+| DQ-13/14/15 rodavam em staging antes do `replaceWhere`, com código próprio | **Expectations** `FAIL UPDATE`: divergência na reconciliação impede a publicação da fato |
 | Dimensões e fatos recalculadas por partição, com a lógica de quais meses mudaram | **Materialized views** com atualização incremental quando possível |
+| ~4h45 da Bronze à Gold no último bloco do backfill | 32 min para o landing inteiro, com o mesmo resultado |
 
-O pipeline também entrega, sem código adicional, a linhagem entre as tabelas no Unity Catalog, o
-log de eventos (métricas, resultado de cada expectation e o primeiro erro de cada falha) e o
-compute serverless com Photon gerido pela plataforma.
+**Benefícios que vêm junto, sem código adicional:** linhagem entre as tabelas no Unity Catalog;
+log de eventos do pipeline com métricas, resultado de cada expectation e o primeiro erro de cada
+falha; compute serverless com Photon e otimização das tabelas geridos pela plataforma; e um job
+só, em vez de dois (semanal e backfill), com a carga histórica pelo parâmetro `modo=historico`.
+
+### Pontos negativos
+
+- **Não é menos código, é outro código.** A Bronze, a Silver e a Gold em Python somavam ~2.000
+  linhas; o pipeline tem ~1.400 linhas de SQL e PySpark, mais ~420 do gerador da avaliação da
+  Silver e ~430 da qualidade pós-pipeline. O ganho está no tipo de código: sai o controle
+  (janelas, `run_id`, `MERGE`, staging, `replaceWhere`), fica a regra de negócio.
+- **Menos controle fino:** não dá para escolher exatamente quais partições reprocessar; uma
+  mudança de regra pode exigir *full refresh* do pipeline.
+- **Depuração diferente:** em vez do log de cada task, o log de eventos do pipeline.
+- **Teste local mais trabalhoso:** o pipeline não roda fora do Databricks; os testes com Spark
+  usam um executor próprio (`tests/fixtures/sdp_local.py`) que lê os mesmos arquivos SQL e imita o
+  pipeline, e que precisa acompanhar cada recurso novo usado nele.
+- **Dependência da plataforma:** a sintaxe (`STREAMING TABLE`, `AUTO CDC`, expectations) é a do
+  Databricks.
+- **Uma regra mudou de semântica:** o membro `inferido` da `dim_fornecedor` passou a ser decidido
+  pelo run de ingestão, e não pelo run de processamento. Na carga em blocos isso gerou versões
+  `inferido` a mais (sem efeito nas fatos); no run normal, em que baixar e processar acontecem
+  juntos, os dois se comportam igual.
 
 **O que fica fora do pipeline, de propósito:** a ingestão da API, que tem paginação, retomada da
 última página, fan-out por órgão, modalidade e CNPJ e tratamento de erros passageiros (`HTTP 400`
 e `429`), e por isso continua imperativa; e a task de qualidade pós-pipeline, que grava em tabelas
 que o pipeline não controla (quarentena, `dq_resultados` e watermark).
 
-**Custos da troca:** menos controle fino sobre quais partições reprocessar (uma mudança de regra
-pode exigir *full refresh*); a depuração passa pelo log de eventos do pipeline em vez do log de
-cada task; no Free Edition, um pipeline por vez e nunca junto com outro run
-(`RESOURCE_EXHAUSTED`); e a sintaxe (`STREAMING TABLE`, `AUTO CDC`, expectations) é a do
-Databricks.
+### Como a troca foi validada
 
-**Por que em duas etapas:** a etapa 1 provou as regras de negócio com código controlado e testado
-linha a linha; o pipeline refaz o mesmo resultado com menos código e mais garantias. A
-comparação camada a camada entre os dois catálogos foi o que provou que os dois chegavam aos
-mesmos números antes de o dashboard trocar de catálogo.
+**Em dev** (landing de nov/2025 a mai/2026): `fato_compras`, Silver de licitações, itens e
+fornecedores e `dim_fornecedor` idênticas ao job Python nas chaves comuns. Em órgãos e catálogo, só
+`data_atualizacao` diferia: no job Python ela foi gravada só com a data pelo primeiro run do
+backfill e nunca regravada; o pipeline grava data e hora.
 
-**Resultado da validação em dev** (landing de nov/2025 a mai/2026): `fato_compras`, Silver de
-licitações, itens e fornecedores e `dim_fornecedor` idênticas ao job atual nas chaves comuns. Em
-órgãos e catálogo, só `data_atualizacao` difere: no job atual ela foi gravada só com a data pelo
-primeiro run do backfill (13/11/2026) e nunca regravada; o pipeline grava data e hora, como o
-código atual, e a comparação ignora essa coluna.
-
-**Resultado da comparação em prod** (landing completo, com contratos, em 02/12/2026): Silver de
-catálogo, licitações, itens, contratos e fornecedores, `fato_compras` (2.627.175 itens idênticos
-em valor, quantidade e em todas as chaves), `fato_contratos`, as demais dimensões e a quarentena
-aberta iguais ao job Python. O pipeline rodou da Bronze à Gold em 32 minutos. As diferenças que
-sobraram não mudam nenhum número das fatos: 7 órgãos em que o job Python guardava uma versão
-antiga, com o nome do órgão vazio; e versões `inferido` a mais na `dim_fornecedor`, porque o
-pipeline decide o membro inferido pelo run de ingestão (os itens chegaram nos blocos de junho a
-outubro e o cadastro só em 30/11), enquanto o job Python decidia pelo run que processou os dados.
+**Em prod** (landing completo, com contratos, em 02/12/2026): Silver de catálogo, licitações,
+itens, contratos e fornecedores, `fato_compras` (2.627.175 itens idênticos em valor, quantidade e
+em todas as chaves), `fato_contratos`, as demais dimensões e a quarentena aberta iguais ao job
+Python. As diferenças que sobraram não mudam nenhum número das fatos: 7 órgãos em que o job Python
+guardava uma versão antiga, com o nome do órgão vazio, e as versões `inferido` a mais na
+`dim_fornecedor` descritas acima.
 
 **Roteiro da troca:**
 
-1. ✅ Termina o backfill no job atual: os blocos de junho a outubro de 2026 só com a ingestão
-   (`databricks bundle run compras_backfill -t prod --only planejar,ingestao --params ...`) e o
-   último bloco (novembro, com contratos e fornecedores) com o job inteiro, que processa tudo o
-   que ficou no landing.
-2. ✅ `databricks bundle deploy -t prod`, que cria o pipeline e o job no catálogo
-   `prd_compras_sdp`. O pipeline exige o catálogo existente: na primeira vez,
-   `CREATE CATALOG IF NOT EXISTS prd_compras_sdp` antes do deploy e um run só do `planejar`
-   (`"only": ["planejar"]`) para criar os schemas.
-3. ✅ Cópia do histórico de `dq_resultados`, da quarentena e do watermark de `prd_compras` para
-   `prd_compras_sdp`.
-4. ✅ Um run do `compras-medalhao-sdp`, que processa o landing inteiro, e a comparação camada a
-   camada com `prd_compras`, agora com contratos.
-5. ✅ Com a comparação batendo: o dashboard e o alerta passam para o catálogo do pipeline
-   (`dataset_catalog: ${var.catalog_sdp}`).
-6. ✅ Remoção da etapa 1: os jobs `compras-semanal` e `compras-backfill`, as tasks Python de
-   Bronze, Silver e Gold e as tabelas `bronze`, `silver`, `gold`, `quality` e `ctl` de
-   `prd_compras`. O Volume `prd_compras.landing`, lido pelo pipeline, é mantido, e a ingestão
-   passa a ser feita pelo próprio `compras-medalhao-sdp` (`ingestao_no_job = true` em prod).
+1. Terminar o backfill no job Python: os blocos de junho a outubro de 2026 só com a ingestão e o
+   último bloco (novembro, com contratos e fornecedores) com o job inteiro.
+2. `databricks bundle deploy -t prod`, que cria o pipeline e o job no catálogo `prd_compras_sdp`.
+   O pipeline exige o catálogo existente: na primeira vez, `CREATE CATALOG IF NOT EXISTS` antes do
+   deploy e um run só do `planejar` (`"only": ["planejar"]`) para criar os schemas.
+3. Copiar o histórico de `dq_resultados`, da quarentena e do watermark para o catálogo novo.
+4. Rodar o `compras-medalhao-sdp` sobre o landing inteiro e comparar camada a camada.
+5. Com a comparação batendo, trocar o catálogo do dashboard e do alerta.
+6. Remover a etapa 1 (jobs, tasks Python de Bronze, Silver e Gold e as tabelas de `prd_compras`),
+   mantendo o Volume `prd_compras.landing`; a ingestão passa a ser feita pelo próprio
+   `compras-medalhao-sdp`.
 
 ---
 
@@ -228,7 +303,7 @@ src/pipeline/   pipeline declarativo (Lakeflow): bronze/, silver/, gold/
 src/testes/     testes de qualidade da Silver e da Gold (task SQL do job)
 resources/      job, pipeline, benchmark, dashboard e alerta (Asset Bundle)
 sql/            métricas deste README, alerta de qualidade, rastreabilidade
-docs/           dicionário de dados
+docs/           dicionário de dados e arquitetura/ (diagramas de antes e depois, print do job e grafo do pipeline)
 scripts/        ingestão local (alternativa de emergência) e run_sql.py
 tests/          unit (sem Spark) e spark (Delta local), com fixtures versionadas
 .github/        CI (lint, testes, build) e deploy (dev no merge, prod na tag)
@@ -278,10 +353,6 @@ tests/          unit (sem Spark) e spark (Delta local), com fixtures versionadas
 Toda a execução acontece no Databricks: ingestão, pipeline, qualidade e manutenção. As tasks têm
 retries e o job manda e-mail em caso de falha.
 
-> **Sobre a internet no Free Edition:** o acesso à internet a partir do workspace é limitado a
-> domínios confiáveis. Se a API do governo ficar inacessível, existe uma alternativa de
-> emergência: `scripts/ingestao_semanal.ps1` baixa os dados numa máquina local, grava no Volume
-> e dispara o job (deploy com `--var ingestao_no_job=false`).
 
 ---
 
@@ -337,7 +408,7 @@ Nenhum dado inválido é descartado em silêncio. Cada regra tem uma de três se
 | DIM-DESCONHECIDO | Linhas da fato ligadas ao membro desconhecido (sk = -1) | Gold | Aviso |
 
 O alerta SQL (`resources/compras.alert.yml`, com a consulta de `sql/alerta_qualidade.sql`) é
-criado pelo bundle (agendado para segunda às 20:00, hoje pausado). Ele compara o último run com o
+criado pelo bundle. Ele compara o último run com o
 anterior e só dispara por aviso ou falha **novos**, ou por atraso da ingestão (DQ-16). Os
 avisos que se repetem toda semana não geram e-mail de novo.
 
@@ -369,7 +440,23 @@ bundle:
 | **Qualidade** | Atualidade da ingestão; quarentena aberta por regra; resultados das regras nos últimos 30 dias |
 
 As três páginas de negócio têm filtros de mês, órgão, modalidade e grupo do catálogo e mostram
-só a esfera federal (a Gold guarda todas as esferas).
+só a esfera federal.
+
+**Onde o dinheiro vai**
+
+https://github.com/user-attachments/assets/07ec1399-18fa-48fa-925b-898893b73357
+
+**Economia na disputa**
+
+https://github.com/user-attachments/assets/523d82bb-e80a-4efb-b722-a9e8416bdeae
+
+**Preço por item**
+
+https://github.com/user-attachments/assets/84264192-261c-4daf-aa97-252d4727b4fc
+
+**Qualidade**
+
+https://github.com/user-attachments/assets/54bdd04d-36c4-467c-8270-ff34686358b6
 
 **Benchmark:** medição padronizada de desempenho, feita sempre do mesmo jeito para que
 resultados de momentos diferentes possam ser comparados. O job `compras-benchmark` roda as 7
@@ -398,9 +485,9 @@ Na etapa 1, o benchmark mediu as consultas antes e depois do OPTIMIZE/Z-ORDER.
 
 ## 📏 Métricas
 
-Números **medidos pelo pipeline**, nunca estimados.
+Números **medidos pelo pipeline**.
 
-**Execução real de teste** (API real, janela de 29/10/2026, Bronze → Gold em ~3 min):
+**Execução real de teste** (API real, dados do dia 29/10/2026, Bronze → Gold em ~3 min):
 
 | Métrica | Valor |
 | --- | --- |
