@@ -1,0 +1,425 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Pipeline de dados antes da migração · tasks Python (etapa 1)",
+    "output": "docs/arquitetura/pipeline-antes.html",
+    "locale": "pt-BR",
+    "quality_profile": "showcase"
+  },
+  "layout": {
+    "mode": "grid",
+    "cols": 8,
+    "cellW": 112,
+    "cellH": 56,
+    "gapX": 80,
+    "gapY": 80,
+    "origin": [
+      40,
+      120
+    ]
+  },
+  "components": [
+    {
+      "id": "g-compras",
+      "type": "external",
+      "label": "Compras.gov.br",
+      "sublabel": "API de Dados Abertos",
+      "icon": "external",
+      "size": [
+        144,
+        52
+      ],
+      "pos": [
+        40,
+        149
+      ],
+      "explanation": "API de Dados Abertos do Compras.gov.br (dadosabertos.compras.gov.br), JSON paginado, um endpoint por módulo: PNCP da Lei 14.133 (contratações e itens), Legado da Lei 8.666 (licitações, compras sem licitação e itens), contratos (uma chamada por órgão federal, 365 dias), fornecedores (uma chamada por CNPJ) e os cadastros de UASG, órgãos, CATMAT e CATSER (carga completa)."
+    },
+    {
+      "id": "g-pncp",
+      "type": "external",
+      "label": "API do PNCP",
+      "sublabel": "código do catálogo",
+      "icon": "external",
+      "size": [
+        144,
+        52
+      ],
+      "pos": [
+        40,
+        213
+      ],
+      "explanation": "API do próprio PNCP (pncp.gov.br/api/pncp), uma chamada por compra, para buscar o código do catálogo que os itens do PNCP deixaram de trazer."
+    },
+    {
+      "id": "g-csv",
+      "type": "external",
+      "label": "CSVs do portal",
+      "sublabel": "carga histórica",
+      "icon": "person",
+      "size": [
+        144,
+        52
+      ],
+      "pos": [
+        40,
+        277
+      ],
+      "explanation": "Arquivos CSV históricos do portal de dados abertos, baixados à mão para o backfill."
+    },
+    {
+      "id": "ingestao",
+      "type": "backend",
+      "label": "compras-ingest",
+      "sublabel": "PowerShell · local",
+      "icon": "backend",
+      "explanation": "O Free Edition limita a saída do workspace para a internet, então a ingestão rodava no computador local: scripts/ingestao_semanal.ps1 (Agendador de Tarefas do Windows, segunda às 7h) chamava uv run compras-ingest --destino volume, baixava a API com paginação, retry e watermark, gravava o JSON no Volume pela Databricks CLI e, se tudo desse certo, disparava o job compras-semanal (--disparar-job). O computador precisava estar ligado.",
+      "pos": [
+        264,
+        191
+      ],
+      "size": [
+        132,
+        96
+      ]
+    },
+    {
+      "id": "landing",
+      "type": "cloud",
+      "label": "Landing",
+      "sublabel": "Volume · JSON",
+      "icon": "cloud",
+      "explanation": "Volume landing.raw no mesmo catálogo das tabelas (dev_compras ou prd_compras), com o JSON bruto por entidade, janela e página e o log em _controle/.",
+      "pos": [
+        486,
+        202
+      ],
+      "size": [
+        120,
+        74
+      ]
+    },
+    {
+      "id": "bronze",
+      "type": "database",
+      "label": "Bronze",
+      "sublabel": "replaceWhere",
+      "icon": "database",
+      "explanation": "Task Python bronze: uma tabela por entidade, com uma coluna string por campo da fonte e o run_id. As janelas já carregadas eram controladas à mão (chaves_carregadas) e regravadas por replaceWhere em data_referencia e endpoint; a cada retry a task relia todas as janelas pedidas.",
+      "pos": [
+        678,
+        202
+      ],
+      "size": [
+        120,
+        74
+      ]
+    },
+    {
+      "id": "silver",
+      "type": "database",
+      "label": "Silver",
+      "sublabel": "dedup + MERGE",
+      "icon": "database",
+      "explanation": "Task Python silver: lia só a Bronze gravada pelo próprio run_id, tipava, juntava as duas leis num schema único, deduplicava e fazia MERGE escrito à mão por chave.",
+      "pos": [
+        870,
+        202
+      ],
+      "size": [
+        120,
+        74
+      ]
+    },
+    {
+      "id": "gold",
+      "type": "database",
+      "label": "Gold",
+      "sublabel": "PySpark · _stg_*",
+      "icon": "database",
+      "explanation": "Task Python gold: dimensões (dim_fornecedor SCD 2) e fatos em PySpark. A fato era montada em _stg_*, conferida e publicada por replaceWhere nas partições ano_mes afetadas.",
+      "pos": [
+        1062,
+        202
+      ],
+      "size": [
+        120,
+        74
+      ]
+    },
+    {
+      "id": "controle",
+      "type": "backend",
+      "label": "Controle",
+      "sublabel": "chaves_carregadas",
+      "icon": "backend",
+      "explanation": "Tabelas ctl_* com as janelas já carregadas e o watermark; a Bronze as consultava para decidir o que reler.",
+      "pos": [
+        678,
+        326
+      ]
+    },
+    {
+      "id": "quarentena",
+      "type": "security",
+      "label": "Quarentena",
+      "sublabel": "na task silver",
+      "icon": "security",
+      "explanation": "Os registros reprovados nas regras de quarentena (DQ-02 a DQ-08, DQ-10 e DQ-11) eram desviados para quarentena_* com regra e motivo dentro da própria task silver. O resultado de cada regra vai para o dq_resultados com status quarentena, que o alerta não considera.",
+      "pos": [
+        870,
+        326
+      ]
+    },
+    {
+      "id": "reconciliacao",
+      "type": "security",
+      "label": "Reconciliação",
+      "sublabel": "DQ-13 a 15 em código",
+      "icon": "security",
+      "explanation": "DQ-13/14/15 conferidos em código Python sobre o _stg_* antes do replaceWhere; se reprovassem, a fato não era publicada.",
+      "pos": [
+        1062,
+        326
+      ]
+    },
+    {
+      "id": "dq",
+      "type": "database",
+      "label": "dq_resultados",
+      "sublabel": "avisos e falhas",
+      "icon": "database",
+      "pos": [
+        1062,
+        450
+      ],
+      "explanation": "Tabela quality.dq_resultados com o resultado de cada regra por run: as de quarentena (status quarentena), as críticas DQ-09 e DQ-13/14/15 (falha) e os avisos DQ-12, DQ-16 (atualidade), DQ-17 (volume), DQ-18 (rejeitados acima de 2%) e coluna nova na fonte, gravados pelas tasks silver, gold e qualidade."
+    },
+    {
+      "id": "consultas",
+      "type": "frontend",
+      "label": "Consultas",
+      "sublabel": "q1 a q7 · SQL",
+      "icon": "frontend",
+      "pos": [
+        1252,
+        200
+      ],
+      "explanation": "Consultas de negócio em src/compras/consultas sobre a Gold."
+    },
+    {
+      "id": "dashboard",
+      "type": "frontend",
+      "label": "Dashboard",
+      "sublabel": "AI/BI Lakeview",
+      "icon": "frontend",
+      "pos": [
+        1252,
+        112
+      ],
+      "explanation": "Dashboard compras.lvdash.json: gastos e qualidade."
+    },
+    {
+      "id": "alerta",
+      "type": "frontend",
+      "label": "Alerta",
+      "sublabel": "qualidade",
+      "icon": "person",
+      "pos": [
+        1252,
+        290
+      ],
+      "explanation": "sql/alerta_qualidade.sql: lê só o quality.dq_resultados e dispara com avisos ou falhas que não estavam no run anterior, ou com o aviso de atualidade (DQ-16). Não olha a quarentena."
+    },
+    {
+      "id": "lakeflow",
+      "type": "cloud",
+      "label": "Lakeflow Jobs",
+      "sublabel": "Orquestração",
+      "pos": [
+        258,
+        600
+      ],
+      "size": [
+        924,
+        56
+      ],
+      "explanation": "Jobs compras-semanal (segunda às 06:00, pausado quando a ingestão rodava fora) e compras-backfill (carga histórica em blocos): planejar → ingestao → bronze → silver → gold → qualidade → otimizar, todas tasks Python do wheel compras, com 2 retries por task e o run_id do job ligando Bronze → Silver → Gold."
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Fontes de dados",
+      "wraps": [
+        "g-compras",
+        "g-pncp",
+        "g-csv"
+      ],
+      "pad": 16
+    },
+    {
+      "kind": "region",
+      "label": "Camada de ingestão",
+      "wraps": [
+        "ingestao"
+      ],
+      "pad": 16
+    },
+    {
+      "kind": "region",
+      "label": "Databricks Data Lakehouse",
+      "wraps": [
+        "landing",
+        "bronze",
+        "silver",
+        "gold",
+        "controle",
+        "quarentena",
+        "reconciliacao",
+        "dq",
+        "consultas",
+        "dashboard",
+        "alerta"
+      ],
+      "pad": 44
+    },
+    {
+      "kind": "region",
+      "label": "Consumo",
+      "wraps": [
+        "consultas",
+        "dashboard",
+        "alerta"
+      ],
+      "pad": 16
+    }
+  ],
+  "connections": [
+    {
+      "id": "s-compras",
+      "from": "g-compras",
+      "to": "ingestao",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "s-pncp",
+      "from": "g-pncp",
+      "to": "ingestao",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "s-csv",
+      "from": "g-csv",
+      "to": "ingestao",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "f-landing",
+      "from": "ingestao",
+      "to": "landing",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-bronze",
+      "from": "landing",
+      "to": "bronze",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-silver",
+      "from": "bronze",
+      "to": "silver",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-gold",
+      "from": "silver",
+      "to": "gold",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-controle",
+      "from": "bronze",
+      "to": "controle"
+    },
+    {
+      "id": "f-quarentena",
+      "from": "silver",
+      "to": "quarentena"
+    },
+    {
+      "id": "f-reconciliacao",
+      "from": "gold",
+      "to": "reconciliacao"
+    },
+    {
+      "id": "f-dq-quarentena",
+      "from": "quarentena",
+      "to": "dq"
+    },
+    {
+      "id": "f-dq-reconciliacao",
+      "from": "reconciliacao",
+      "to": "dq"
+    },
+    {
+      "id": "f-consultas",
+      "from": "gold",
+      "to": "consultas"
+    },
+    {
+      "id": "f-dashboard",
+      "from": "gold",
+      "to": "dashboard"
+    },
+    {
+      "id": "f-dispara",
+      "from": "ingestao",
+      "to": "lakeflow",
+      "label": "DISPARA O JOB",
+      "variant": "dashed",
+      "fromSide": "bottom"
+    },
+    {
+      "id": "f-alerta",
+      "from": "dq",
+      "to": "alerta",
+      "variant": "dashed",
+      "label": "AVISOS E FALHAS NOVOS"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Jobs compras-semanal e compras-backfill",
+      "items": [
+        "planejar → ingestão → bronze → silver → gold → qualidade → otimizar",
+        "Tasks Python do wheel compras; o run_id liga Bronze → Silver → Gold",
+        "otimizar: OPTIMIZE + Z-ORDER + VACUUM em todas as camadas"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Ingestão fora do Databricks",
+      "items": [
+        "O Free Edition limita a saída do workspace para a internet",
+        "scripts/ingestao_semanal.ps1 no Windows, segunda às 7h",
+        "Grava no Volume e dispara o job (--disparar-job)"
+      ]
+    },
+    {
+      "dot": "orange",
+      "title": "O que motivou a migração",
+      "items": [
+        "A Bronze relia todas as janelas a cada retry e estourava o timeout",
+        "A Silver presa ao run_id: corrigir exigia reparar o mesmo run",
+        "Bronze → Gold em ~4h45, contra ~32 min no pipeline declarativo"
+      ]
+    }
+  ]
+}
