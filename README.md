@@ -1,5 +1,7 @@
 # 🏛️ Lakehouse de Compras Públicas Federais
 
+![CI](https://github.com/Guisimas/lakehouse-compras-publicas/actions/workflows/ci.yml/badge.svg)
+
 **Dados abertos do governo, do JSON bruto ao star schema confiável.**
 
 > **Stack:** Python 3.12 · PySpark · SQL · Lakeflow Spark Declarative Pipelines (Auto Loader,
