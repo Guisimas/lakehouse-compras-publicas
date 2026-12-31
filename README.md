@@ -4,7 +4,7 @@
 
 > **Stack:** Python 3.12 · PySpark · SQL · Lakeflow Spark Declarative Pipelines (Auto Loader,
 > `AUTO CDC`, materialized views, expectations) · Lakeflow Jobs · Delta Lake (VARIANT, clustering
-> líquido) · Unity Catalog (Volumes) · Databricks SQL (dashboard AI/BI e alerta) S· Asset Bundles · GitHub Actions · uv · ruff · pytest
+> líquido) · Unity Catalog (Volumes) · Databricks SQL (dashboard AI/BI e alerta) · Asset Bundles · GitHub Actions · uv · ruff · pytest
 > **Fonte:** [API de Dados Abertos do Compras.gov.br](https://dadosabertos.compras.gov.br/swagger-ui/index.html)
 > (Lei 14.133 via PNCP e Lei 8.666 via Legado), mais a [API do PNCP](https://pncp.gov.br/api/pncp/swagger-ui/index.html)
 > para o código do catálogo dos itens
